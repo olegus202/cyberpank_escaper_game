@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#05040c" />
+  <title>Cyberpank Escaper</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%2305040c'/%3E%3Cpath d='M32 6 58 32 32 58 6 32Z' fill='none' stroke='%234df3ff' stroke-width='4'/%3E%3Cpath d='M32 18 46 32 32 46 18 32Z' fill='%23ff2e88'/%3E%3C/svg%3E" />
+</head>
+<body>
+  <canvas id="scene" aria-label="Игровая сцена"></canvas>
+
+  <div id="fx-scanlines" aria-hidden="true"></div>
+  <div id="fx-vignette" aria-hidden="true"></div>
+
+  <div id="ui">
+    <!-- ================= МЕНЮ ================= -->
+    <section class="screen" id="screen-menu" aria-label="Главное меню">
+      <div class="menu-wrap">
+        <div class="menu-top">
+          <div class="brand">
+            <div class="brand-kicker"><i></i>NEO-CITY PROTOCOL // 2087<i></i></div>
+            <h1 class="logo">
+              <span class="logo-line logo-1" data-text="CYBERPANK">CYBERPANK</span>
+              <span class="logo-line logo-2" data-text="ESCAPER">ESCAPER</span>
+            </h1>
+            <p class="tagline">Они уже в твоей голове. <b>Беги.</b></p>
+          </div>
+
+          <div class="menu-actions">
+            <button class="btn btn-primary" data-action="play" type="button">
+              <span class="btn-index">01</span><span>Играть</span>
+            </button>
+            <button class="btn" data-action="settings" type="button">
+              <span class="btn-index">02</span><span>Настройки</span>
+            </button>
+            <div class="best">
+              <span class="best-label">Личный рекорд</span>
+              <span class="best-value" data-best>0</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="menu-bottom">
+          <div class="hint-chips">
+            <span class="chip"><kbd>A</kbd><kbd>D</kbd> / <kbd>←</kbd><kbd>→</kbd> линия</span>
+            <span class="chip"><kbd>W</kbd> / <kbd>↑</kbd> прыжок</span>
+            <span class="chip"><kbd>S</kbd> / <kbd>↓</kbd> скольжение</span>
+            <span class="chip chip-touch">свайпы на экране</span>
+          </div>
+          <div class="build">BUILD 1.0.0 <span>//</span> THREE.JS RENDERER</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= НАСТРОЙКИ ================= -->
+    <section class="screen" id="screen-settings" aria-label="Настройки">
+      <div class="panel settings-panel">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker">SYSTEM CONFIG</span>
+            <h2>Настройки</h2>
+          </div>
+          <div class="panel-mark">◈</div>
+        </header>
+
+        <div class="settings-body">
+          <div class="settings-group">
+            <div class="group-title"><span>01</span>Аудио</div>
+            <div class="setting-row">
+              <label for="set-music">Музыка</label>
+              <input type="range" id="set-music" min="0" max="100" step="1" />
+              <output id="out-music">70</output>
+            </div>
+            <div class="setting-row">
+              <label for="set-sfx">Звуки</label>
+              <input type="range" id="set-sfx" min="0" max="100" step="1" />
+              <output id="out-sfx">80</output>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <div class="group-title"><span>02</span>Графика</div>
+            <div class="setting-row setting-row-block">
+              <label>Качество</label>
+              <div class="segmented" id="seg-quality">
+                <button type="button" data-quality="low">Низкое</button>
+                <button type="button" data-quality="medium">Среднее</button>
+                <button type="button" data-quality="high">Высокое</button>
+              </div>
+            </div>
+            <label class="switch-row">
+              <input type="checkbox" id="set-shadows" />
+              <span class="switch" aria-hidden="true"></span>
+              <span>Динамические тени</span>
+            </label>
+            <label class="switch-row">
+              <input type="checkbox" id="set-shake" />
+              <span class="switch" aria-hidden="true"></span>
+              <span>Тряска камеры</span>
+            </label>
+          </div>
+
+          <div class="settings-group">
+            <div class="group-title"><span>03</span>Управление</div>
+            <div class="control-grid">
+              <div><kbd>A</kbd><kbd>D</kbd> / <kbd>←</kbd><kbd>→</kbd><span>смена линии</span></div>
+              <div><kbd>W</kbd> / <kbd>↑</kbd> / <kbd>Space</kbd><span>прыжок</span></div>
+              <div><kbd>S</kbd> / <kbd>↓</kbd><span>скольжение</span></div>
+              <div><kbd>Esc</kbd> / <kbd>P</kbd><span>пауза</span></div>
+              <div class="control-touch">Свайпы: влево / вправо / вверх / вниз</div>
+            </div>
+          </div>
+        </div>
+
+        <footer class="panel-foot">
+          <button class="btn btn-ghost btn-sm" data-action="reset-best" type="button">Сбросить рекорд</button>
+          <button class="btn btn-primary btn-sm" data-action="back-menu" type="button">Назад</button>
+        </footer>
+      </div>
+    </section>
+
+    <!-- ================= HUD ================= -->
+    <section class="screen" id="screen-hud" aria-label="Интерфейс игры">
+      <div class="hud-top">
+        <div class="hud-score">
+          <span class="hud-label">Счёт</span>
+          <span class="hud-value" id="hud-score">0</span>
+        </div>
+
+        <div class="hud-center">
+          <div class="hud-dist"><span id="hud-dist">0</span> м</div>
+          <div class="speedbar"><i id="speedbar"></i><b>Скорость</b></div>
+        </div>
+
+        <div class="hud-right">
+          <div class="hud-shield" id="hud-shield" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 2.6v5.3c0 4.6-3 7.7-7 9.7-4-2-7-5.1-7-9.7V5.6z"/></svg>
+            <span class="shield-label">ЩИТ</span>
+          </div>
+          <div class="hud-boost" id="hud-boost" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6M6 12l6-6 6 6"/></svg>
+            <span class="boost-label">×2</span>
+            <i class="boost-bar"><b id="boost-bar"></b></i>
+          </div>
+          <div class="hud-coins">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 21 12 12 22 3 12Z"/></svg>
+            <span id="hud-coins">0</span>
+          </div>
+          <button class="icon-btn" type="button" data-action="pause" aria-label="Пауза">
+            <span></span><span></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="hud-toast" id="hud-toast"></div>
+
+      <div class="hud-hint" id="hud-hint">
+        <span><kbd>A</kbd><kbd>D</kbd> линия</span>
+        <span><kbd>W</kbd> прыжок</span>
+        <span><kbd>S</kbd> скольжение</span>
+        <span class="hint-swipe">или свайпай</span>
+      </div>
+    </section>
+
+    <!-- ================= ПАУЗА ================= -->
+    <section class="screen" id="screen-pause" aria-label="Пауза">
+      <div class="panel compact">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker">SIMULATION FROZEN</span>
+            <h2>Пауза</h2>
+          </div>
+        </header>
+        <p class="panel-text">Соберись. Система уже ищет тебя.</p>
+        <div class="panel-actions">
+          <button class="btn btn-primary" data-action="resume" type="button">Продолжить</button>
+          <button class="btn" data-action="restart" type="button">Заново</button>
+          <button class="btn btn-ghost" data-action="to-menu" type="button">В меню</button>
+        </div>
+        <div class="panel-foot-note">Esc — продолжить</div>
+      </div>
+    </section>
+
+    <!-- ================= КОНЕЦ ИГРЫ ================= -->
+    <section class="screen" id="screen-gameover" aria-label="Конец игры">
+      <div class="panel over-panel">
+        <div class="over-kicker">CONNECTION LOST // YOU GOT CAUGHT</div>
+        <h2 class="over-title">ТЕБЯ ПОЙМАЛИ</h2>
+
+        <div class="over-stats">
+          <div class="stat stat-main">
+            <span class="stat-label">Счёт</span>
+            <span class="stat-value" id="over-score">0</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">Дистанция</span>
+            <span class="stat-value"><span id="over-dist">0</span><small> м</small></span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">Чипы</span>
+            <span class="stat-value" id="over-coins">0</span>
+          </div>
+        </div>
+
+        <div class="over-best">
+          <span class="best-label">Рекорд</span>
+          <span class="best-value" id="over-best">0</span>
+          <span class="new-record" id="new-record">НОВЫЙ РЕКОРД</span>
+        </div>
+
+        <div class="panel-actions">
+          <button class="btn btn-primary" data-action="restart" type="button">Ещё раз</button>
+          <button class="btn btn-ghost" data-action="to-menu" type="button">В меню</button>
+        </div>
+      </div>
+    </section>
+
+    <div class="toast-global" id="toast-global"></div>
+  </div>
+
+  <div id="fade" aria-hidden="true"></div>
+
+  <div id="loading">
+    <div class="loader-ring"></div>
+    <div class="loader-text">ИНИЦИАЛИЗАЦИЯ СИСТЕМЫ</div>
+    <div class="loader-bar"><i></i></div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
