@@ -31,13 +31,20 @@
             <button class="btn btn-primary" data-action="play" type="button">
               <span class="btn-index">01</span><span>Играть</span>
             </button>
+            <button class="btn" data-action="records" type="button">
+              <span class="btn-index">02</span><span>Рекорды</span>
+            </button>
             <button class="btn" data-action="settings" type="button">
-              <span class="btn-index">02</span><span>Настройки</span>
+              <span class="btn-index">03</span><span>Настройки</span>
             </button>
             <div class="best">
               <span class="best-label">Личный рекорд</span>
               <span class="best-value" data-best>0</span>
             </div>
+            <button class="player-chip" data-action="rename" type="button">
+              <span class="player-chip-label">Позывной</span>
+              <span class="player-chip-name" data-player-name>—</span>
+            </button>
           </div>
         </div>
 
@@ -115,6 +122,39 @@
 
         <footer class="panel-foot">
           <button class="btn btn-ghost btn-sm" data-action="reset-best" type="button">Сбросить рекорд</button>
+          <button class="btn btn-primary btn-sm" data-action="back-menu" type="button">Назад</button>
+        </footer>
+      </div>
+    </section>
+
+    <!-- ================= РЕКОРДЫ ================= -->
+    <section class="screen" id="screen-records" aria-label="Рекорды">
+      <div class="panel records-panel">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker">GLOBAL NETWORK // TOP RUNNERS</span>
+            <h2>Рекорды</h2>
+          </div>
+          <div class="panel-mark">◈</div>
+        </header>
+
+        <div class="records-me">
+          <div class="records-me-name">
+            <span class="records-me-label">Твой позывной</span>
+            <b data-player-name>—</b>
+          </div>
+          <button class="btn btn-ghost btn-xs" data-action="rename" type="button">Сменить имя</button>
+          <div class="records-me-best">
+            <span class="records-me-label">Личный рекорд</span>
+            <b data-best>0</b>
+          </div>
+        </div>
+
+        <div class="records-status" id="records-status">СИНХРОНИЗАЦИЯ…</div>
+        <div class="records-list" id="records-list"></div>
+
+        <footer class="panel-foot">
+          <button class="btn btn-ghost btn-sm" data-action="refresh-records" type="button">Обновить</button>
           <button class="btn btn-primary btn-sm" data-action="back-menu" type="button">Назад</button>
         </footer>
       </div>
@@ -209,12 +249,53 @@
           <span class="new-record" id="new-record">НОВЫЙ РЕКОРД</span>
         </div>
 
+        <div class="over-online" id="over-online" hidden>
+          <span id="over-online-text">Результат отправлен в сеть</span>
+        </div>
+
         <div class="panel-actions">
           <button class="btn btn-primary" data-action="restart" type="button">Ещё раз</button>
+          <button class="btn" data-action="records" type="button">Рекорды</button>
           <button class="btn btn-ghost" data-action="to-menu" type="button">В меню</button>
         </div>
       </div>
     </section>
+
+    <!-- ================= ИМЯ ИГРОКА ================= -->
+    <div class="modal" id="name-modal" hidden>
+      <div class="panel compact name-panel" role="dialog" aria-modal="true" aria-labelledby="name-title">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker">IDENTIFICATION // NEO-CITY NET</span>
+            <h2 id="name-title">Позывной</h2>
+          </div>
+          <div class="panel-mark">◈</div>
+        </header>
+
+        <p class="panel-text">Под этим именем ты попадёшь в общую таблицу рекордов.</p>
+
+        <div class="name-field">
+          <input
+            id="name-input"
+            type="text"
+            maxlength="16"
+            autocomplete="nickname"
+            autocapitalize="off"
+            spellcheck="false"
+            placeholder="Например, НЕО_2087"
+            aria-label="Позывной"
+          />
+          <span class="name-count"><b id="name-count">0</b>/16</span>
+        </div>
+        <div class="name-error" id="name-error">Нужно 2–16 символов</div>
+        <div class="name-hint">Имя видно другим игрокам. Сменить можно в разделе «Рекорды».</div>
+
+        <div class="panel-actions">
+          <button class="btn btn-primary" id="name-save" data-action="save-name" type="button" disabled>Продолжить</button>
+          <button class="btn btn-ghost" id="name-cancel" data-action="close-name" type="button">Отмена</button>
+        </div>
+      </div>
+    </div>
 
     <div class="toast-global" id="toast-global"></div>
   </div>

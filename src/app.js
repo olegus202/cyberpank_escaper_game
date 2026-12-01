@@ -9,6 +9,13 @@ import { Settings } from "./core/settings.js";
 import { AudioEngine } from "./core/audio.js";
 import { Input } from "./core/input.js";
 import { clamp, formatNumber } from "./core/utils.js";
+import {
+  Leaderboard,
+  getName,
+  setName,
+  sanitizeName,
+  isValidName,
+} from "./core/leaderboard.js";
 import { createNeonEnvironment } from "./graphics/environment.js";
 import { CyberFXShader } from "./graphics/fx.js";
 import { MenuScene } from "./game/menuScene.js";
@@ -20,6 +27,7 @@ export class App {
   constructor() {
     this.settings = new Settings();
     this.audio = new AudioEngine(this.settings);
+    this.leaderboard = new Leaderboard();
 
     this.canvas = document.getElementById("scene");
     this.renderer = new THREE.WebGLRenderer({
@@ -51,16 +59,20 @@ export class App {
     this.lastScore = -1;
     this.lastCoins = -1;
     this.lastDistance = -1;
+    this.nameModal = null;
+    this.recordsToken = 0;
 
     this.cacheDom();
     this.bindUI();
     this.applyQuality();
     this.syncSettingsUI();
     this.updateBestUI();
+    this.syncPlayerName();
     this.showScreens(["menu"]);
     this.onResize();
     this.setupInput();
     this.setupAudioUnlock();
+    this.scheduleNamePrompt();
 
     this.game.onGameOver = (stats) => this.handleGameOver(stats);
 
@@ -100,6 +112,16 @@ export class App {
       overCoins: document.getElementById("over-coins"),
       overBest: document.getElementById("over-best"),
       newRecord: document.getElementById("new-record"),
+      overOnline: document.getElementById("over-online"),
+      overOnlineText: document.getElementById("over-online-text"),
+      recordsStatus: document.getElementById("records-status"),
+      recordsList: document.getElementById("records-list"),
+      nameModal: document.getElementById("name-modal"),
+      nameInput: document.getElementById("name-input"),
+      nameCount: document.getElementById("name-count"),
+      nameError: document.getElementById("name-error"),
+      nameSave: document.getElementById("name-save"),
+      nameCancel: document.getElementById("name-cancel"),
     };
 
     // hit flash element
@@ -116,6 +138,7 @@ export class App {
       left: () => this.handleAction("left"),
       right: () => this.handleAction("right"),
       jump: () => {
+        if (this.nameModal) return;
         if (this.state === "menu") {
           this.startGame();
         } else {
@@ -187,6 +210,23 @@ export class App {
         this.toast(`Качество графики: ${QUALITY_LABELS[quality]}`);
       });
     });
+
+    // --- имя игрока ---
+    this.dom.nameInput.addEventListener("input", () => this.updateNameForm());
+    this.dom.nameInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        this.saveName();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        if (!this.nameModal?.required) this.closeNameModal();
+      }
+    });
+    this.dom.nameModal.addEventListener("click", (event) => {
+      if (event.target === this.dom.nameModal && !this.nameModal?.required) {
+        this.closeNameModal();
+      }
+    });
   }
 
   handleUIAction(action) {
@@ -198,7 +238,23 @@ export class App {
         this.state = "settings";
         this.showScreens(["settings"]);
         break;
+      case "records":
+        this.openRecords();
+        break;
+      case "refresh-records":
+        this.loadRecords();
+        break;
+      case "rename":
+        this.openNameModal(false);
+        break;
+      case "save-name":
+        this.saveName();
+        break;
+      case "close-name":
+        if (!this.nameModal?.required) this.closeNameModal();
+        break;
       case "back-menu":
+        this.audio.setDucked(false);
         this.state = "menu";
         this.showScreens(["menu"]);
         this.updateBestUI();
@@ -227,14 +283,18 @@ export class App {
 
   /* ================================================================ */
   handleAction(action) {
-    if (this.state !== "playing") return;
+    if (this.state !== "playing" || this.nameModal) return;
     this.game.action(action);
   }
 
   handlePauseKey() {
+    if (this.nameModal) {
+      if (!this.nameModal.required) this.closeNameModal();
+      return;
+    }
     if (this.state === "playing") this.pause();
     else if (this.state === "paused") this.resume();
-    else if (this.state === "settings") {
+    else if (this.state === "settings" || this.state === "records") {
       this.state = "menu";
       this.showScreens(["menu"]);
     } else if (this.state === "gameover") {
@@ -243,10 +303,11 @@ export class App {
   }
 
   handleConfirm() {
+    if (this.nameModal) return;
     if (this.state === "menu") this.startGame();
     else if (this.state === "paused") this.resume();
     else if (this.state === "gameover") this.restart();
-    else if (this.state === "settings") {
+    else if (this.state === "settings" || this.state === "records") {
       this.state = "menu";
       this.showScreens(["menu"]);
     }
@@ -268,6 +329,10 @@ export class App {
 
   startGame() {
     if (this.transitioning) return;
+    if (!getName()) {
+      this.openNameModal(true, () => this.startGame());
+      return;
+    }
     this.audio.resume();
     if (!this.audio.musicOn) this.audio.startMusic();
     this.transition(() => {
@@ -341,6 +406,254 @@ export class App {
     if (isRecord && stats.score > 0) {
       this.audio.sfx("record");
     }
+
+    this.dom.overOnline.hidden = true;
+    this.dom.overOnline.className = "over-online";
+    this.submitRun(stats);
+  }
+
+  /* ================================================================ */
+  /*  Онлайн-рекорды                                                   */
+  /* ================================================================ */
+
+  async submitRun(stats) {
+    const box = this.dom.overOnline;
+    const text = this.dom.overOnlineText;
+    if (stats.score <= 0) {
+      box.hidden = true;
+      return;
+    }
+
+    const enabled = this.leaderboard.enabled;
+    if (enabled) {
+      box.hidden = false;
+      box.className = "over-online";
+      text.textContent = "Отправка результата…";
+    }
+
+    const name = getName() || "Игрок";
+    const res = await this.leaderboard.submit({
+      name,
+      score: stats.score,
+      distance: stats.distance,
+      coins: stats.coins,
+    });
+
+    if (!enabled) {
+      box.hidden = true;
+      return;
+    }
+
+    if (this.state !== "gameover") return;
+
+    if (!res.ok) {
+      box.classList.add("err");
+      text.textContent =
+        res.reason === "offline"
+          ? "Нет сети — результат сохранён локально"
+          : "Не удалось отправить — сохранено локально";
+      return;
+    }
+
+    box.classList.add("ok");
+    text.textContent = "Результат отправлен в сеть";
+
+    const top = await this.leaderboard.top(100);
+    if (!top.ok || this.state !== "gameover") return;
+    const rank = this.findRank(top.scores, name, stats.score);
+    if (rank) text.textContent = `Онлайн-рекорд: #${rank} среди всех игроков`;
+  }
+
+  findRank(scores, name, score) {
+    const key = name.toLowerCase();
+    const index = scores.findIndex(
+      (entry) => entry.name.toLowerCase() === key && entry.score >= score
+    );
+    return index >= 0 ? index + 1 : 0;
+  }
+
+  openRecords() {
+    if (!getName()) {
+      this.openNameModal(true, () => this.openRecords());
+      return;
+    }
+    const show = () => {
+      this.active = this.menu;
+      this.state = "records";
+      this.showScreens(["records"]);
+      this.updateBestUI();
+      this.syncPlayerName();
+      this.loadRecords();
+    };
+    if (this.state === "menu") show();
+    else this.transition(show);
+  }
+
+  async loadRecords() {
+    const token = ++this.recordsToken;
+    this.setRecordsStatus("Синхронизация…", "loading");
+    this.dom.recordsList.textContent = "";
+
+    const res = await this.leaderboard.top(20);
+    if (token !== this.recordsToken || this.state !== "records") return;
+
+    const scores = (res.scores || []).slice(0, 20);
+    const me = (getName() || "").toLowerCase();
+
+    if (res.ok) {
+      this.setRecordsStatus(
+        scores.length ? "Сеть · обновлено только что" : "Сеть · пока пусто — стань первым",
+        "ok"
+      );
+    } else if (res.reason === "off") {
+      this.setRecordsStatus("Онлайн-рекорды не подключены · локальные результаты", "warn");
+    } else if (res.reason === "offline") {
+      this.setRecordsStatus("Нет сети · локальные результаты", "warn");
+    } else {
+      this.setRecordsStatus("Не удалось загрузить · локальные результаты", "err");
+    }
+
+    if (!scores.length) {
+      const empty = document.createElement("div");
+      empty.className = "records-empty";
+      const title = document.createElement("b");
+      title.textContent = this.leaderboard.enabled ? "ПОКА НИКОГО" : "ЛОКАЛЬНЫЙ СПИСОК ПУСТ";
+      const note = document.createElement("span");
+      note.textContent = this.leaderboard.enabled
+        ? "Пробеги дистанцию и займи первое место."
+        : "Сыграй первый забег — результат появится здесь.";
+      empty.append(title, note);
+      this.dom.recordsList.append(empty);
+      return;
+    }
+
+    const fragment = document.createDocumentFragment();
+    scores.forEach((entry, index) => {
+      const row = document.createElement("div");
+      row.className = "records-row";
+      if (index < 3) row.classList.add(`rank-${index + 1}`);
+      if (entry.name.toLowerCase() === me) row.classList.add("you");
+
+      const rank = document.createElement("span");
+      rank.className = "records-rank";
+      rank.textContent = String(index + 1).padStart(2, "0");
+
+      const player = document.createElement("span");
+      player.className = "records-player";
+      const playerName = document.createElement("b");
+      playerName.textContent = entry.name;
+      const details = document.createElement("i");
+      details.textContent = `${formatNumber(entry.distance)} м · ${formatNumber(entry.coins)} чипов`;
+      player.append(playerName, details);
+
+      const score = document.createElement("span");
+      score.className = "records-score";
+      score.textContent = formatNumber(entry.score);
+
+      row.append(rank, player, score);
+      fragment.append(row);
+    });
+
+    this.dom.recordsList.append(fragment);
+  }
+
+  setRecordsStatus(text, kind) {
+    const el = this.dom.recordsStatus;
+    el.textContent = text;
+    el.className = `records-status${kind ? ` ${kind}` : ""}`;
+  }
+
+  /* ================================================================ */
+  /*  Позывной                                                         */
+  /* ================================================================ */
+
+  scheduleNamePrompt() {
+    if (getName()) return;
+    window.setTimeout(() => {
+      if (this.state === "menu" && !this.nameModal) this.openNameModal(true);
+    }, 1000);
+  }
+
+  syncPlayerName() {
+    const name = getName() || "—";
+    document.querySelectorAll("[data-player-name]").forEach((el) => {
+      el.textContent = name;
+    });
+  }
+
+  openNameModal(required = false, onDone = null) {
+    if (this.nameModal) {
+      if (required) {
+        this.nameModal.required = true;
+        this.dom.nameCancel.hidden = true;
+      }
+      if (onDone) this.nameModal.onDone = onDone;
+      this.dom.nameInput.focus();
+      return;
+    }
+    this.nameModal = { required, onDone };
+
+    const modal = this.dom.nameModal;
+    this.dom.nameInput.value = getName();
+    this.dom.nameCancel.hidden = required;
+    this.updateNameForm();
+    modal.hidden = false;
+    requestAnimationFrame(() => modal.classList.add("in"));
+
+    window.setTimeout(() => {
+      this.dom.nameInput.focus();
+      this.dom.nameInput.select();
+    }, 80);
+  }
+
+  closeNameModal() {
+    if (!this.nameModal || this.nameModal.required) return;
+    const done = this.nameModal.onDone;
+    this.nameModal = null;
+    this.hideNameModal();
+    if (done) done();
+  }
+
+  hideNameModal() {
+    const modal = this.dom.nameModal;
+    modal.classList.remove("in");
+    window.setTimeout(() => {
+      modal.hidden = true;
+    }, 260);
+  }
+
+  saveName() {
+    const name = sanitizeName(this.dom.nameInput.value);
+    if (!isValidName(name)) {
+      this.dom.nameError.classList.add("show");
+      this.dom.nameInput.focus();
+      return;
+    }
+
+    setName(name);
+    this.syncPlayerName();
+    if (this.state === "records") this.loadRecords();
+
+    const done = this.nameModal?.onDone;
+    const wasRequired = this.nameModal?.required;
+    this.nameModal = null;
+    this.hideNameModal();
+    this.dom.nameError.classList.remove("show");
+
+    if (!wasRequired) this.toast("Позывной сохранён");
+    if (done) done();
+  }
+
+  updateNameForm() {
+    const raw = this.dom.nameInput.value;
+    const clean = sanitizeName(raw);
+    const ok = isValidName(clean);
+
+    this.dom.nameCount.textContent = String(clean.length);
+    this.dom.nameSave.disabled = !ok;
+    this.dom.nameInput.classList.toggle("valid", ok);
+    this.dom.nameError.classList.toggle("show", raw.length > 0 && !ok);
+    if (ok) this.dom.nameError.classList.remove("show");
   }
 
   /* ================================================================ */
@@ -538,6 +851,7 @@ export class App {
     switch (this.state) {
       case "menu":
       case "settings":
+      case "records":
         this.menu.update(dt);
         break;
       case "playing":
