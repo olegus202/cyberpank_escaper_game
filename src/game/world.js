@@ -9,6 +9,7 @@ import {
   archSignTexture,
   glowSprite,
   beamTexture,
+  waterTexture,
 } from "../graphics/textures.js";
 import { rand, randInt, pick, chance, clamp } from "../core/utils.js";
 
@@ -53,17 +54,35 @@ const metal = (color = 0x141a2a, roughness = 0.38) =>
   new THREE.MeshStandardMaterial({ color, metalness: 0.88, roughness });
 
 export class World {
-  constructor(scene, { onCoin = null, onBoost = null, onShield = null } = {}) {
+  constructor(
+    scene,
+    {
+      onCoin = null,
+      onBoost = null,
+      onShield = null,
+      onTargetShot = null,
+      onRobocopShot = null,
+      onPoliceSiren = null,
+      onMagnet = null,
+      onDouble = null,
+    } = {}
+  ) {
     this.scene = scene;
     this.onCoin = onCoin;
     this.onBoost = onBoost;
     this.onShield = onShield;
+    this.onTargetShot = onTargetShot;
+    this.onRobocopShot = onRobocopShot;
+    this.onPoliceSiren = onPoliceSiren;
+    this.onMagnet = onMagnet;
+    this.onDouble = onDouble;
     this.group = new THREE.Group();
     scene.add(this.group);
 
     this.obstacles = [];
     this.coins = [];
     this.pickups = [];
+    this.lasers = [];
     this.bursts = [];
     this.dashData = [];
     this.coinsCollected = 0;
@@ -72,11 +91,24 @@ export class World {
     this.nextSpawn = 34;
     this.nextBoost = rand(330, 510);
     this.nextShield = rand(200, 300);
+    this.nextMagnet = rand(260, 420);
+    this.nextDouble = rand(320, 500);
     this.time = 0;
+    this.police = null;
+    this.policeShotHit = false;
+    this.magnetActive = false;
+    this.doubleCoins = false;
+    this.targetsEnabled = false;
+    this.nextTargetZone = Infinity;
+    this.robocopsEnabled = false;
+    this.nextRobocopZone = Infinity;
+    this.sewerMode = false;
+    this.barrierHistory = [[], [], []];
 
     this.initMaterials();
     this.buildRoad();
     this.city = new City(this.group);
+    this.buildSewer();
     this.buildDashes();
     this.reset();
   }
@@ -243,11 +275,123 @@ export class World {
         depthWrite: false,
         toneMapped: false,
       }),
+      magnetCore: emissive(0xff2438, 1.9, 0x1a0306),
+      magnetRing: emissive(0xff7a88, 1.5, 0x1a0306),
+      magnetBeam: new THREE.MeshBasicMaterial({
+        map: beamTexture(),
+        color: 0xff9aa6,
+        transparent: true,
+        opacity: 0.8,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        fog: false,
+        toneMapped: false,
+      }),
+      magnetBeamSoft: new THREE.MeshBasicMaterial({
+        map: beamTexture(),
+        color: 0xc4122a,
+        transparent: true,
+        opacity: 0.38,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        fog: false,
+        toneMapped: false,
+      }),
+      magnetGlow: new THREE.SpriteMaterial({
+        map: glowTexture(),
+        color: 0xff4b5c,
+        transparent: true,
+        opacity: 0.6,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+      doubleCore: emissive(0xff8a2e, 1.9, 0x1a0803),
+      doubleRing: emissive(0xffb02e, 1.5, 0x1a0803),
+      doubleBeam: new THREE.MeshBasicMaterial({
+        map: beamTexture(),
+        color: 0xffc46a,
+        transparent: true,
+        opacity: 0.8,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        fog: false,
+        toneMapped: false,
+      }),
+      doubleBeamSoft: new THREE.MeshBasicMaterial({
+        map: beamTexture(),
+        color: 0xc45612,
+        transparent: true,
+        opacity: 0.38,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        fog: false,
+        toneMapped: false,
+      }),
+      doubleGlow: new THREE.SpriteMaterial({
+        map: glowTexture(),
+        color: 0xffa64d,
+        transparent: true,
+        opacity: 0.6,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+      targetBase: new THREE.MeshBasicMaterial({
+        map: glowTexture(),
+        color: 0x8a0a18,
+        transparent: true,
+        opacity: 0.6,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      }),
+      targetRing: emissive(0xff1028, 1.8, 0x1a0306),
+      targetHot: emissive(0xff2438, 1.9, 0x1a0306),
+      targetSign: new THREE.MeshBasicMaterial({
+        map: archSignTexture("FIRE ZONE", "#ff2438"),
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        toneMapped: false,
+      }),
       wideSign: new THREE.MeshBasicMaterial({
         map: archSignTexture("SECURITY SCAN", "#ffcf4d"),
         transparent: true,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
+        toneMapped: false,
+      }),
+      roboShell: metal(0x141a2b, 0.3),
+      roboDark: metal(0x070a12, 0.48),
+      roboRed: emissive(0xff2438, 2.5, 0x1a0306),
+      roboAmber: emissive(0xff8a2e, 2.4, 0x1a0803),
+      roboCyan: emissive(0x4df3ff, 2.2, 0x031014),
+      roboLaserHigh: emissive(0x4df3ff, 3.2, 0x031014),
+      sewerWall: metal(0x151a22, 0.82),
+      sewerCeiling: metal(0x10141b, 0.88),
+      sewerPipe: metal(0x1f2732, 0.62),
+      sewerCrate: metal(0x20262e, 0.72),
+      sewerStripe: new THREE.MeshStandardMaterial({
+        color: 0x3a2a12,
+        map: hazard,
+        emissive: 0xffffff,
+        emissiveMap: hazard,
+        emissiveIntensity: 0.28,
+        roughness: 0.6,
+        metalness: 0.3,
+      }),
+      ditchEdge: metal(0x1a2028, 0.78),
+      water: new THREE.MeshBasicMaterial({
+        map: waterTexture(),
+        color: 0x4ac4d0,
+        transparent: true,
+        opacity: 0.92,
         toneMapped: false,
       }),
     };
@@ -259,6 +403,10 @@ export class World {
       plane: new THREE.PlaneGeometry(1, 1),
       boostBeam: new THREE.CylinderGeometry(0.12, 0.12, BOOST_BEAM_HEIGHT, 10, 1, true),
       boostBeamSoft: new THREE.CylinderGeometry(0.17, 0.42, BOOST_BEAM_HEIGHT, 10, 1, true),
+      targetDisc: new THREE.CircleGeometry(0.98, 28),
+      targetRing: new THREE.TorusGeometry(0.68, 0.045, 6, 30),
+      targetRingInner: new THREE.TorusGeometry(0.34, 0.035, 6, 24),
+      targetDot: new THREE.CircleGeometry(0.1, 14),
     };
   }
 
@@ -272,6 +420,12 @@ export class World {
     roadTex.needsUpdate = true;
     this.roadTex = roadTex;
 
+    // Everything that belongs to the open street lives in one group so the
+    // whole surface can be swapped for the sewer floor without leftovers.
+    const street = new THREE.Group();
+    this.streetFloor = street;
+    this.group.add(street);
+
     const roadMat = new THREE.MeshStandardMaterial({
       map: roadTex,
       color: 0x8a95b4,
@@ -283,7 +437,7 @@ export class World {
     road.rotation.x = -Math.PI / 2;
     road.position.set(0, 0, -160);
     road.receiveShadow = true;
-    this.group.add(road);
+    street.add(road);
 
     // dark under-floor
     const under = new THREE.Mesh(
@@ -293,31 +447,155 @@ export class World {
     under.rotation.x = -Math.PI / 2;
     under.position.set(0, -0.05, -180);
     under.receiveShadow = true;
-    this.group.add(under);
+    street.add(under);
 
     // sidewalks
     const walkMat = new THREE.MeshStandardMaterial({ color: 0x0a0c16, roughness: 0.62, metalness: 0.35 });
     [-1, 1].forEach((side) => {
       const walk = box(walkMat, 2.1, 0.2, 380, side * 5.85, 0.1, -160);
       walk.castShadow = false;
-      this.group.add(walk);
+      street.add(walk);
 
       const edge = box(side > 0 ? this.mats.cyan : this.mats.magenta, 0.06, 0.05, 380, side * 4.78, 0.06, -160);
       edge.castShadow = false;
-      this.group.add(edge);
+      street.add(edge);
 
       // inner curb
       const curb = box(this.mats.dark, 0.16, 0.24, 380, side * 4.86, 0.12, -160);
       curb.castShadow = false;
-      this.group.add(curb);
+      street.add(curb);
     });
 
     // wide neon rails on the far edges of the walkway
     [-1, 1].forEach((side) => {
       const rail = box(side > 0 ? this.mats.magenta : this.mats.cyan, 0.05, 0.06, 380, side * 6.85, 0.24, -160);
       rail.castShadow = false;
-      this.group.add(rail);
+      street.add(rail);
     });
+  }
+
+  /* ================================================================ */
+  /*  SEWER TUNNEL                                                    */
+  /* ================================================================ */
+  buildSewer() {
+    const g = new THREE.Group();
+    g.visible = false;
+    this.sewerGroup = g;
+    this.group.add(g);
+
+    // --- sewer floor with real cut-outs for the water ditches ---
+    const floorTex = asphaltTexture().clone();
+    floorTex.wrapS = floorTex.wrapT = THREE.RepeatWrapping;
+    floorTex.repeat.set(4, 46);
+    floorTex.needsUpdate = true;
+    const floorMat = new THREE.MeshStandardMaterial({
+      map: floorTex,
+      color: 0x6b7178,
+      roughness: 0.92,
+      metalness: 0.12,
+    });
+    floorMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uDitchCount = { value: 0 };
+      shader.uniforms.uDitches = { value: Array.from({ length: 8 }, () => new THREE.Vector4()) };
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vSewerWorld;")
+        .replace(
+          "#include <begin_vertex>",
+          "#include <begin_vertex>\nvSewerWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;"
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          "#include <common>",
+          "#include <common>\nvarying vec3 vSewerWorld;\nuniform int uDitchCount;\nuniform vec4 uDitches[8];"
+        )
+        .replace(
+          "void main() {",
+          `void main() {
+      for (int i = 0; i < 8; i++) {
+        if (i >= uDitchCount) break;
+        vec4 d = uDitches[i];
+        if (abs(vSewerWorld.x - d.x) < d.z && abs(vSewerWorld.z - d.y) < d.w) discard;
+      }`
+        );
+      this.sewerFloorUniforms = shader.uniforms;
+      this.refreshSewerCutouts();
+    };
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(17.4, 240), floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(0, 0.012, -90);
+    floor.receiveShadow = true;
+    g.add(floor);
+    this.sewerFloor = floor;
+
+    // --- ceiling with a circular hatch hole above the exit manhole ---
+    const ceilingMat = new THREE.MeshStandardMaterial({
+      color: 0x10141b,
+      roughness: 0.88,
+      metalness: 0.22,
+      side: THREE.DoubleSide,
+    });
+    ceilingMat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vCeilWorld;")
+        .replace(
+          "#include <begin_vertex>",
+          "#include <begin_vertex>\nvCeilWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;"
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vCeilWorld;")
+        .replace(
+          "void main() {",
+          `void main() {
+      if (distance(vCeilWorld.xz, vec2(0.0, -6.0)) < 1.24) discard;`
+        );
+    };
+    const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(17.4, 240), ceilingMat);
+    ceiling.rotation.x = Math.PI / 2;
+    ceiling.position.set(0, 4.15, -90);
+    ceiling.receiveShadow = true;
+    g.add(ceiling);
+    this.sewerCeiling = ceiling;
+
+    [-1, 1].forEach((side) => {
+      const wall = box(this.mats.sewerWall, 0.7, 4.2, 240, side * 8.7, 2.1, -90);
+      wall.castShadow = false;
+      wall.receiveShadow = true;
+      g.add(wall);
+
+      // long pipes hugging the walls
+      const pipeGeo = new THREE.CylinderGeometry(0.17, 0.17, 240, 8, 1, true);
+      const pipe = new THREE.Mesh(pipeGeo, this.mats.sewerPipe);
+      pipe.rotation.x = Math.PI / 2;
+      pipe.position.set(side * 8.0, 2.65, -90);
+      g.add(pipe);
+
+      const thinGeo = new THREE.CylinderGeometry(0.09, 0.09, 240, 6, 1, true);
+      const thin = new THREE.Mesh(thinGeo, this.mats.sewerPipe);
+      thin.rotation.x = Math.PI / 2;
+      thin.position.set(side * 8.35, 1.7, -90);
+      g.add(thin);
+    });
+
+    // concrete ribs along the tunnel
+    for (let i = 0; i < 12; i++) {
+      const z = 18 - i * 22;
+      const rib = box(this.mats.sewerWall, 17.0, 0.28, 0.5, 0, 4.0, z);
+      rib.castShadow = false;
+      g.add(rib);
+
+      [-1, 1].forEach((side) => {
+        const strut = box(this.mats.sewerPipe, 0.16, 3.8, 0.2, side * 8.4, 2.0, z);
+        strut.castShadow = false;
+        g.add(strut);
+      });
+
+      // sparse, warm maintenance lamps — no neon in the sewer
+      if (i % 3 === 0) {
+        const lamp = glowSprite(0xffd9a0, 1.4, 0.32);
+        lamp.position.set(rand(-3, 3), 3.85, z);
+        g.add(lamp);
+      }
+    }
   }
 
   buildDashes() {
@@ -360,10 +638,15 @@ export class World {
     for (const o of this.obstacles) this.group.remove(o.group);
     for (const c of this.coins) this.group.remove(c.group);
     for (const u of this.pickups) this.group.remove(u.group);
+    for (const l of this.lasers) {
+      this.group.remove(l.group);
+      l.glow.material.dispose();
+    }
     for (const b of this.bursts) this.group.remove(b.sprite);
     this.obstacles.length = 0;
     this.coins.length = 0;
     this.pickups.length = 0;
+    this.lasers.length = 0;
     this.bursts.length = 0;
     this.coinsCollected = 0;
     this.distance = 0;
@@ -371,6 +654,17 @@ export class World {
     this.time = 0;
     this.nextBoost = rand(330, 510);
     this.nextShield = rand(200, 300);
+    this.nextMagnet = rand(260, 420);
+    this.nextDouble = rand(320, 500);
+    this.policeShotHit = false;
+    this.magnetActive = false;
+    this.doubleCoins = false;
+    this.targetsEnabled = false;
+    this.nextTargetZone = Infinity;
+    this.robocopsEnabled = false;
+    this.nextRobocopZone = Infinity;
+    this.sewerMode = false;
+    this.barrierHistory = [[], [], []];
 
     // rebuild the pipeline of patterns
     const gap = this.gapFor(PLAYER_LANE_SPEED_START);
@@ -385,7 +679,77 @@ export class World {
     return clamp(20 + speed * 0.75, 30, 54);
   }
 
-  update(dt, speed) {
+  /* ---------------------------------------------------------------- */
+  /*  POLICE FIRING RANGE (unlocks after 6000 score)                   */
+  /* ---------------------------------------------------------------- */
+  enableTargets() {
+    if (this.targetsEnabled) return;
+    this.targetsEnabled = true;
+    // make the very next generated pattern a firing-range chunk
+    this.nextTargetZone = this.distance;
+  }
+
+  enableRobocops() {
+    if (this.robocopsEnabled) return;
+    this.robocopsEnabled = true;
+    // the first patrol appears almost immediately after crossing 7000
+    this.nextRobocopZone = this.distance;
+  }
+
+  setSewerMode(enabled) {
+    this.sewerMode = enabled;
+    this.city.group.visible = !enabled;
+    this.streetFloor.visible = !enabled;
+    this.sewerGroup.visible = enabled;
+    this.dashes.visible = !enabled;
+
+    if (enabled) {
+      // drop the street leftovers: no trains, gates or boost beams underground
+      for (const o of this.obstacles) this.group.remove(o.group);
+      for (const u of this.pickups) this.group.remove(u.group);
+      this.obstacles.length = 0;
+      this.pickups.length = 0;
+      this.barrierHistory = [[], [], []];
+      this.nextSpawn = this.distance + rand(24, 48);
+      // Compile the cut-out shaders fresh the first time the tunnel is shown,
+      // so the ditch holes and ceiling hatch are present immediately.
+      this.sewerFloorUniforms = null;
+      this.sewerFloor.material.needsUpdate = true;
+      this.sewerCeiling.material.needsUpdate = true;
+    } else {
+      // and drop the sewer leftovers before returning to the street
+      for (const o of this.obstacles) this.group.remove(o.group);
+      for (const u of this.pickups) this.group.remove(u.group);
+      this.obstacles.length = 0;
+      this.pickups.length = 0;
+      this.barrierHistory = [[], [], []];
+      this.nextSpawn = this.distance + rand(24, 48);
+    }
+
+    // the tunnel is much closer and darker than the open street
+    if (this.scene.fog) {
+      this.scene.fog.color.set(enabled ? 0x02050a : 0x070311);
+      this.scene.fog.near = enabled ? 4 : 30;
+      this.scene.fog.far = enabled ? 78 : 180;
+    }
+    if (this.scene.background) {
+      this.scene.background.set(enabled ? 0x02050a : 0x04030b);
+    }
+  }
+
+  refreshSewerCutouts() {
+    if (!this.sewerMode || !this.sewerFloorUniforms) return;
+    const arr = this.sewerFloorUniforms.uDitches.value;
+    let count = 0;
+    for (const o of this.obstacles) {
+      if (o.type !== "ditch" || count >= arr.length) continue;
+      arr[count].set(o.x, o.z, o.halfW + 0.04, o.halfD + 0.04);
+      count++;
+    }
+    this.sewerFloorUniforms.uDitchCount.value = count;
+  }
+
+  update(dt, speed, player = null) {
     this.time += dt;
     this.elapsed += dt;
     this.distance += speed * dt;
@@ -403,7 +767,7 @@ export class World {
       // power-ups spawn together with a fresh pattern so their lane is checked
       // against the obstacles that just appeared at the same depth
       let spawnedHere = false;
-      if (this.distance >= this.nextBoost) {
+      if (!this.sewerMode && this.distance >= this.nextBoost) {
         spawnedHere = this.trySpawnPowerup("boost", SPAWN_Z) || spawnedHere;
       }
       if (this.distance >= this.nextShield) {
@@ -411,7 +775,21 @@ export class World {
           // don't stack two beams at the same depth — come back later
           this.nextShield = this.distance + rand(40, 80);
         } else {
-          this.trySpawnPowerup("shield", SPAWN_Z);
+          spawnedHere = this.trySpawnPowerup("shield", SPAWN_Z) || spawnedHere;
+        }
+      }
+      if (this.distance >= this.nextMagnet) {
+        if (spawnedHere) {
+          this.nextMagnet = this.distance + rand(45, 90);
+        } else {
+          spawnedHere = this.trySpawnPowerup("magnet", SPAWN_Z) || spawnedHere;
+        }
+      }
+      if (this.distance >= this.nextDouble) {
+        if (spawnedHere) {
+          this.nextDouble = this.distance + rand(45, 90);
+        } else {
+          this.trySpawnPowerup("double", SPAWN_Z);
         }
       }
     }
@@ -422,9 +800,63 @@ export class World {
       o.z += dz;
       o.group.position.z = o.z;
       if (o.animate) o.animate(this.time, dt);
+      if (o.type === "robocop" && player) {
+        if (!o.armed && o.z > -70) {
+          o.armed = true;
+          o.fireTimer = rand(0.15, 0.7);
+        }
+        if (o.armed) {
+          o.fireTimer -= dt;
+          if (o.fireTimer <= 0 && o.z > -70 && o.z < -30) {
+            o.fireTimer = rand(1.05, 1.7);
+            this.fireRobocopLaser(o, player);
+          }
+        }
+      }
+      // police opens fire only when the runner is level with the target
+      if (
+        o.type === "target" &&
+        !o.shot &&
+        this.police &&
+        this.police.active &&
+        o.z > -0.7 &&
+        o.z < 1.5
+      ) {
+        o.shot = true;
+        // The shot tracks the runner's current height, so jumping or sliding
+        // over the floor target does not dodge the police laser. Only a lane
+        // change gets the runner out of its path.
+        const shotY = player
+          ? player.y + (player.sliding > 0 ? 0.48 : 0.9)
+          : 0.9;
+        this.police.fireAt(o.x, shotY, o.z);
+        this.spawnTargetBlast(o.x, o.z);
+        if (player && Math.abs(player.x - o.x) < 1.3) {
+          this.policeShotHit = true;
+        }
+        if (this.onTargetShot) this.onTargetShot();
+      }
       if (o.z - o.halfD > DESPAWN_Z + 6) {
         this.group.remove(o.group);
         this.obstacles.splice(i, 1);
+      }
+    }
+
+    // --- sewer floor cut-outs follow the moving ditches ---
+    this.refreshSewerCutouts();
+
+    // --- robocop laser bolts ---
+    for (let i = this.lasers.length - 1; i >= 0; i--) {
+      const l = this.lasers[i];
+      l.z += dz + l.speed * dt;
+      l.group.position.z = l.z;
+      const pulse = 0.55 + Math.sin(this.time * 24 + l.z * 0.4) * 0.25;
+      l.glow.material.opacity = Math.max(0, pulse);
+      l.glow.scale.setScalar(1.2 + pulse * 0.3);
+      if (l.z > DESPAWN_Z) {
+        this.group.remove(l.group);
+        l.glow.material.dispose();
+        this.lasers.splice(i, 1);
       }
     }
 
@@ -433,6 +865,19 @@ export class World {
       const c = this.coins[i];
       c.z += dz;
       c.group.position.z = c.z;
+
+      // magnet: pull nearby coins toward the runner across lanes
+      if (this.magnetActive && player && c.z > -28 && c.z < 2) {
+        const pull = Math.min(1, dt * 9);
+        c.x += (player.x - c.x) * pull;
+        c.group.position.x = c.x;
+        const targetY = player.y + 0.9;
+        c.y += (targetY - c.y) * pull;
+        c.body.position.y = c.y;
+        c.ring.position.y = c.y;
+        c.halo.position.y = c.y;
+      }
+
       c.group.rotation.y += dt * 3.4;
       c.group.position.y = Math.sin(this.time * 3 + c.phase) * 0.07;
       if (c.z > DESPAWN_Z || c.collected) {
@@ -511,7 +956,81 @@ export class World {
     return table[0][0];
   }
 
+  /* ================================================================ */
+  /*  SEWER PATTERNS                                                  */
+  /* ================================================================ */
+  spawnSewerPatternAt(z) {
+    const zz = z + rand(-2, 2);
+    const lane = randInt(0, 2);
+    const others = [0, 1, 2].filter((l) => l !== lane);
+    const laneB = pick(others);
+    const laneC = others.find((l) => l !== laneB);
+    const roll = Math.random();
+
+    if (roll < 0.18) {
+      // low maintenance pipe — jump it
+      this.addSewerJump(lane, zz, "pipe");
+      this.addCoinArc(lane, zz, 7, 2.0, 1.0);
+      this.addCoinLine(laneB, zz - 3, 6, 2.3);
+    } else if (roll < 0.36) {
+      // hanging pipe — slide under it
+      this.addObstacle("lowpipe", lane, zz);
+      this.addCoinLine(lane, zz - 3, 8, 2.2, 0.62);
+      if (chance(0.45)) this.addObstacle("crate", laneB, zz - 8);
+    } else if (roll < 0.58) {
+      // single flooded trench
+      this.addObstacle("ditch", lane, zz);
+      this.addCoinLine(laneC, zz - 3, 8, 2.3);
+    } else if (roll < 0.74) {
+      // two trenches, one safe lane
+      this.addObstacle("ditch", laneB, zz);
+      this.addObstacle("ditch", laneC, zz - rand(4, 8));
+      this.addCoinLine(lane, zz - 3, 9, 2.3);
+    } else if (roll < 0.86) {
+      // staggered trench slalom
+      const order = [0, 1, 2].sort(() => Math.random() - 0.5);
+      this.addObstacle("ditch", order[0], zz);
+      this.addObstacle("ditch", order[1], zz - 9);
+      this.addObstacle("ditch", order[2], zz - 18);
+      this.addCoinLine(order[2], zz - 3, 4, 2.2);
+      this.addCoinLine(order[0], zz - 12, 4, 2.2);
+    } else if (roll < 0.94) {
+      // maintenance crates, one lane stays free
+      const order = [0, 1, 2].sort(() => Math.random() - 0.5);
+      this.addObstacle("crate", order[0], zz);
+      this.addObstacle("crate", order[1], zz - 9);
+      this.addCoinArc(order[2], zz - 3, 8, 2.2, 1.0);
+    } else {
+      // coin breather with an optional hanging pipe
+      this.addCoinLine(lane, zz, 12, 2.2);
+      this.addCoinArc(laneB, zz - 6, 9, 2.2, 1.2);
+      if (chance(0.35)) this.addObstacle("lowpipe", laneC, zz - 16);
+    }
+
+    return false;
+  }
+
   spawnPatternAt(z) {
+    if (this.sewerMode) {
+      return this.spawnSewerPatternAt(z);
+    }
+    if (this.robocopsEnabled && this.distance >= this.nextRobocopZone) {
+      this.spawnRobocopZone(z);
+      this.nextRobocopZone = this.distance + rand(380, 560);
+      if (this.targetsEnabled && this.nextTargetZone <= this.distance) {
+        this.nextTargetZone = this.distance + rand(90, 150);
+      }
+      return true;
+    }
+    if (this.targetsEnabled && this.distance >= this.nextTargetZone) {
+      this.spawnTargetZone(z);
+      this.nextTargetZone = this.distance + rand(250, 380);
+      if (this.robocopsEnabled && this.nextRobocopZone <= this.distance) {
+        this.nextRobocopZone = this.distance + rand(90, 150);
+      }
+      return true;
+    }
+
     const t = this.elapsed;
     const zz = z + rand(-2, 2);
     const lane = randInt(0, 2);
@@ -523,14 +1042,14 @@ export class World {
 
     switch (kind) {
       case "barrier": {
-        this.addObstacle("barrier", lane, zz);
-        if (chance(0.55)) this.addObstacle("barrier", laneB, zz);
+        this.addBarrier(lane, zz);
+        if (chance(0.55)) this.addBarrier(laneB, zz);
         this.addCoinLine(laneC, zz - 3, 8, 2.3);
         break;
       }
       case "gate": {
         this.addObstacle("gate", lane, zz);
-        if (chance(0.35)) this.addObstacle("barrier", laneB, zz - 6);
+        if (chance(0.35)) this.addBarrier(laneB, zz - 6);
         this.addCoinLine(laneC, zz - 4, 8, 2.3);
         break;
       }
@@ -542,7 +1061,7 @@ export class World {
         break;
       }
       case "barrierGate": {
-        this.addObstacle("barrier", lane, zz);
+        this.addBarrier(lane, zz);
         this.addObstacle("gate", laneB, zz - 2);
         this.addCoinLine(laneC, zz - 4, 9, 2.3);
         break;
@@ -550,7 +1069,7 @@ export class World {
       case "train": {
         this.addObstacle("train", lane, zz);
         this.addCoinsOnTrain(lane, zz);
-        this.addObstacle("barrier", laneB, zz + 1);
+        this.addBarrier(laneB, zz + 1);
         this.addCoinLine(laneC, zz - 5, 7, 2.3);
         break;
       }
@@ -603,14 +1122,14 @@ export class World {
         for (let i = 0; i < 7; i++) {
           this.addCoin(lane, zz - i * 3.2, 0.62);
         }
-        if (chance(0.5)) this.addObstacle("barrier", laneB, zz - 20);
+        if (chance(0.5)) this.addBarrier(laneB, zz - 20);
         break;
       }
       case "jumpChain": {
         // forced jump lane: hop the barriers, other lanes are walled
-        this.addObstacle("barrier", lane, zz);
-        this.addObstacle("barrier", lane, zz - 7);
-        this.addObstacle("barrier", lane, zz - 14);
+        this.addBarrier(lane, zz);
+        this.addBarrier(lane, zz - 7);
+        this.addBarrier(lane, zz - 14);
         this.addCoinArc(lane, zz, 7, 2.0, 1.05);
         this.addCoinArc(lane, zz - 14, 7, 2.0, 1.05);
         this.addObstacle("block", laneB, zz - 7);
@@ -619,7 +1138,7 @@ export class World {
       }
       case "laser": {
         this.addObstacle("laser", lane, zz);
-        if (chance(0.65)) this.addObstacle("barrier", laneB, zz - 3);
+        if (chance(0.65)) this.addBarrier(laneB, zz - 3);
         this.addCoinLine(laneC, zz - 3, 8, 2.3);
         break;
       }
@@ -637,7 +1156,7 @@ export class World {
         break;
       }
       case "tripleBarrier": {
-        [0, 1, 2].forEach((l) => this.addObstacle("barrier", l, zz));
+        [0, 1, 2].forEach((l) => this.addBarrier(l, zz));
         this.addCoinArc(1, zz, 9, 2.0, 1.15);
         break;
       }
@@ -645,16 +1164,178 @@ export class World {
         // coin breather: lines + an arc
         this.addCoinLine(lane, zz, 12, 2.2);
         this.addCoinArc(laneB, zz - 6, 9, 2.2, 1.2);
-        if (chance(0.4)) this.addObstacle("barrier", laneC, zz - 16);
+        if (chance(0.4)) this.addBarrier(laneC, zz - 16);
       }
     }
 
     return long;
   }
 
+  /* ---------------------------------------------------------------- */
+  /*  SPECIAL CHUNK: POLICE FIRING RANGE                               */
+  /* ---------------------------------------------------------------- */
+  spawnTargetZone(z) {
+    const zz = z + rand(-1, 1);
+    const rows = 5;
+    const step = 11.5;
+    let free = randInt(0, 2);
+    const freeStart = free;
+
+    // a short police siren warns that a firing range is coming up
+    if (this.onPoliceSiren) this.onPoliceSiren();
+
+    // decorative arch above the road, marks the firing range
+    this.addObstacle("targetArch", 1, zz + 4);
+
+    for (let i = 0; i < rows; i++) {
+      if (i > 0) {
+        // the safe lane only shifts by one lane at a time, so the runner
+        // always has enough time to change lanes
+        const options = [free - 1, free, free + 1].filter((l) => l >= 0 && l <= 2);
+        free = pick(options);
+      }
+
+      const rowZ = zz - i * step;
+      const blocked = [0, 1, 2].filter((l) => l !== free);
+      // first row is forgiving: two lanes stay open; later rows alternate
+      const count = i === 0 ? 1 : i % 3 === 2 ? 1 : 2;
+      for (let k = 0; k < count; k++) {
+        this.addObstacle("target", blocked[k], rowZ);
+      }
+
+      // chips guide the runner into the safe lane
+      this.addCoinLine(free, rowZ - 2, 3, 2.0, 0.95);
+    }
+
+    // lead-in coins before the arch
+    this.addCoinLine(freeStart, zz + 11, 3, 2.2, 0.95);
+
+    // keep the next pattern clear of the last target row
+    this.nextSpawn += 20;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /*  SPECIAL CHUNK: ROBOCOP PATROL (unlocks after 7000 score)        */
+  /* ---------------------------------------------------------------- */
+  spawnRobocopZone(z) {
+    const zz = z + rand(-1, 1);
+    const order = [0, 1, 2].sort(() => Math.random() - 0.5);
+    const count = chance(0.55) ? 1 : 2;
+    const blocked = order.slice(0, count);
+    // `free` is never blocked in this chunk, so there is always a passage
+    const free = order[count];
+
+    // a short police siren warns that a patrol volley is coming up
+    if (this.onPoliceSiren) this.onPoliceSiren();
+
+    for (const lane of blocked) this.addObstacle("robocop", lane, zz);
+
+    // sometimes a second, staggered patrol deepens the section while keeping
+    // the same free lane open
+    if (chance(0.72)) {
+      const secondLane = pick(order.filter((lane) => lane !== free));
+      this.addObstacle("robocop", secondLane, zz - rand(12, 15));
+    }
+
+    // chips guide the runner through the free lane
+    this.addCoinLine(free, zz + 13, 6, 2.2, 0.95);
+    this.addCoinLine(free, zz - 3, 7, 2.2, 0.95);
+
+    // keep the next pattern clear of the patrol row
+    this.nextSpawn += 22;
+  }
+
   /* ================================================================ */
   /*  OBSTACLE FACTORY                                                */
   /* ================================================================ */
+  addBarrier(lane, z) {
+    const history = this.barrierHistory[lane];
+    // never allow four jump barriers in a row in the same lane
+    const near = history.filter((h) => {
+      const gap = this.distance - h.distance + (h.z - z);
+      return gap > 0 && gap < 38;
+    });
+    if (near.length >= 3) return null;
+
+    const o = this.addObstacle("barrier", lane, z);
+    history.push({ z, distance: this.distance });
+    if (history.length > 12) history.splice(0, history.length - 12);
+    return o;
+  }
+
+  addSewerJump(lane, z, type = "pipe") {
+    const history = this.barrierHistory[lane];
+    const near = history.filter((h) => {
+      const gap = this.distance - h.distance + (h.z - z);
+      return gap > 0 && gap < 38;
+    });
+    if (near.length >= 3) return null;
+
+    const o = this.addObstacle(type, lane, z);
+    history.push({ z, distance: this.distance });
+    if (history.length > 12) history.splice(0, history.length - 12);
+    return o;
+  }
+
+  fireRobocopLaser(o, player) {
+    const lane = clamp(o.lane ?? 1, 0, 2);
+    const x = LANES[lane];
+    const z = o.z + 0.75;
+    // Never stack two bolts in the same lane: two arriving together would
+    // leave no time to react to both.
+    for (const l of this.lasers) {
+      if (Math.abs(l.x - x) < 0.1 && Math.abs(l.z - z) < 10) return null;
+    }
+
+    const y = 1.55;
+    const group = new THREE.Group();
+    const mat = this.mats.roboLaserHigh;
+    const bar = box(mat, 0.34, 0.18, 1.4, 0, 0, 0);
+    bar.castShadow = false;
+    bar.receiveShadow = false;
+    const glow = glowSprite(0x4df3ff, 1.5, 0.78);
+    group.add(bar, glow);
+    group.position.set(x, y, z);
+    this.group.add(group);
+
+    const laser = {
+      group,
+      bar,
+      glow,
+      lane,
+      x,
+      y,
+      z,
+      speed: 9.5,
+      halfW: 0.28,
+      halfD: 0.7,
+      halfH: 0.09,
+      isLaser: true,
+      type: "robocopLaser",
+      high: true,
+    };
+    this.lasers.push(laser);
+
+    // muzzle flash on the robocop's gun
+    const flash = glowSprite(0x4df3ff, 1.2, 0.85);
+    flash.position.set(o.x + 0.68, 1.5, o.z + 0.9);
+    this.group.add(flash);
+    this.bursts.push({ sprite: flash, life: 0.14, maxLife: 0.14 });
+
+    if (this.onRobocopShot) this.onRobocopShot();
+    return laser;
+  }
+
+  spawnTargetBlast(x, z) {
+    for (let i = 0; i < 8; i++) {
+      const color = i % 4 === 0 ? 0xffffff : i % 2 === 0 ? 0xffb02e : 0xff2438;
+      const sprite = glowSprite(color, rand(1.5, 2.6), 0.9);
+      sprite.position.set(x + rand(-0.9, 0.9), rand(0.15, 1.0), z + rand(-0.9, 0.9));
+      this.group.add(sprite);
+      this.bursts.push({ sprite, life: rand(0.35, 0.6), maxLife: 0.6 });
+    }
+  }
+
   addObstacle(type, lane, z, opts) {
     const o = this.createObstacle(type, lane, z, opts);
     o.group.position.set(o.x, 0, o.z);
@@ -716,6 +1397,87 @@ export class World {
       o.bottom = 1.39;
       o.halfW = 1.3;
       o.halfD = 0.3;
+    } else if (type === "pipe") {
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 2.5, 10), this.mats.sewerPipe);
+      body.rotation.z = Math.PI / 2;
+      body.position.y = 0.47;
+      group.add(body);
+
+      [-0.72, 0.72].forEach((x) => {
+        group.add(box(this.mats.sewerStripe, 0.22, 0.86, 0.86, x, 0.47, 0));
+      });
+      group.add(
+        box(this.mats.ditchEdge, 0.18, 0.32, 0.52, -1.04, 0.16, 0),
+        box(this.mats.ditchEdge, 0.18, 0.32, 0.52, 1.04, 0.16, 0)
+      );
+
+      o.top = 0.9;
+      o.halfW = 1.24;
+      o.halfD = 0.34;
+    } else if (type === "lowpipe") {
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 2.7, 10), this.mats.sewerPipe);
+      body.rotation.z = Math.PI / 2;
+      body.position.y = 2.05;
+      group.add(body);
+
+      [-0.82, 0.82].forEach((x) => {
+        group.add(box(this.mats.sewerStripe, 0.2, 0.9, 0.9, x, 2.05, 0));
+      });
+      [-1.3, 1.3].forEach((x) => {
+        group.add(box(this.mats.ditchEdge, 0.16, 2.0, 0.2, x, 3.1, 0));
+      });
+
+      o.top = 4.1;
+      o.bottom = 1.55;
+      o.halfW = 1.32;
+      o.halfD = 0.34;
+    } else if (type === "crate") {
+      const body = box(this.mats.sewerCrate, 2.1, 1.1, 1.1, 0, 0.55, 0);
+      const top = box(this.mats.ditchEdge, 2.2, 0.08, 1.2, 0, 1.14, 0);
+      const bandFront = box(this.mats.sewerStripe, 1.8, 0.2, 0.06, 0, 0.78, -0.58);
+      const bandBack = box(this.mats.sewerStripe, 1.8, 0.2, 0.06, 0, 0.78, 0.58);
+      group.add(body, top, bandFront, bandBack);
+
+      o.top = 1.18;
+      o.halfW = 1.08;
+      o.halfD = 0.58;
+    } else if (type === "ditch") {
+      // A real open trench: the sewer floor shader cuts this rectangle out,
+      // so the water is visibly below the walking surface.
+      const water = new THREE.Mesh(this.geo.plane, this.mats.water);
+      water.rotation.x = -Math.PI / 2;
+      water.scale.set(2.7, 2.6, 1);
+      water.position.y = -0.2;
+      group.add(water);
+
+      const pitMat = this.mats.ditchEdge;
+      // No near-side wall: from the chase camera it would hide the water.
+      const wallBack = box(pitMat, 2.7, 0.5, 0.12, 0, -0.25, -1.26);
+      const wallLeft = box(pitMat, 0.12, 0.5, 2.6, -1.32, -0.25, 0);
+      const wallRight = box(pitMat, 0.12, 0.5, 2.6, 1.32, -0.25, 0);
+      const bottom = box(this.mats.black, 2.7, 0.08, 2.6, 0, -0.52, 0);
+      group.add(wallBack, wallLeft, wallRight, bottom);
+
+      // thin rim around the cut-out; the front/back strips use the
+      // industrial hazard texture so the hole reads in the dark tunnel.
+      const rimNS = box(this.mats.sewerStripe, 2.8, 0.07, 0.14, 0, 0.035, 1.3);
+      const rimNZ = box(this.mats.sewerStripe, 2.8, 0.07, 0.14, 0, 0.035, -1.3);
+      const rimEW = box(pitMat, 0.14, 0.07, 2.68, 1.37, 0.035, 0);
+      const rimWW = box(pitMat, 0.14, 0.07, 2.68, -1.37, 0.035, 0);
+      group.add(rimNS, rimNZ, rimEW, rimWW);
+
+      const sheen = glowSprite(0x2a9aa8, 2.6, 0.4);
+      sheen.position.y = -0.12;
+      group.add(sheen);
+
+      o.top = 0.16;
+      o.bottom = -1.0;
+      o.halfW = 1.3;
+      o.halfD = 1.25;
+      o.lethal = true;
+      o.animate = (time) => {
+        if (this.mats.water.map) this.mats.water.map.offset.y = time * 0.22;
+      };
     } else if (type === "block") {
       const body = box(this.mats.dark, 2.12, 2.3, 1.14, 0, 1.15, 0);
       const top = box(this.mats.metal, 2.24, 0.09, 1.24, 0, 2.34, 0);
@@ -846,6 +1608,130 @@ export class World {
       o.bottom = 1.33;
       o.halfW = 4.45;
       o.halfD = 0.34;
+    } else if (type === "robocop") {
+      const legL = box(this.mats.roboDark, 0.3, 1.05, 0.38, -0.24, 0.525, 0);
+      const legR = box(this.mats.roboDark, 0.3, 1.05, 0.38, 0.24, 0.525, 0);
+      const kneeL = box(this.mats.roboShell, 0.38, 0.16, 0.44, -0.24, 0.92, 0.02);
+      const kneeR = box(this.mats.roboShell, 0.38, 0.16, 0.44, 0.24, 0.92, 0.02);
+      const hip = box(this.mats.roboShell, 0.82, 0.3, 0.46, 0, 1.1, 0);
+      const torso = box(this.mats.roboShell, 0.94, 0.88, 0.54, 0, 1.66, 0);
+      const chest = box(this.mats.roboRed, 0.36, 0.3, 0.08, 0, 1.68, 0.29);
+      const shoulderL = box(this.mats.roboDark, 0.32, 0.3, 0.46, -0.65, 1.98, 0);
+      const shoulderR = box(this.mats.roboDark, 0.32, 0.3, 0.46, 0.65, 1.98, 0);
+      const armL = box(this.mats.roboDark, 0.24, 0.75, 0.3, -0.7, 1.52, 0.02);
+      const armR = box(this.mats.roboDark, 0.24, 0.75, 0.3, 0.7, 1.52, 0.02);
+      const gun = box(this.mats.roboDark, 0.26, 0.26, 0.82, 0.7, 1.5, 0.38);
+      const barrel = box(this.mats.roboAmber, 0.12, 0.12, 0.16, 0.7, 1.5, 0.84);
+      const head = box(this.mats.roboShell, 0.46, 0.42, 0.46, 0, 2.22, 0);
+      const visor = box(this.mats.roboRed, 0.36, 0.09, 0.06, 0, 2.24, 0.24);
+      const antenna = box(this.mats.roboCyan, 0.04, 0.32, 0.04, 0.13, 2.57, 0);
+      group.add(
+        legL, legR, kneeL, kneeR, hip, torso, chest,
+        shoulderL, shoulderR, armL, armR, gun, barrel, head, visor, antenna
+      );
+
+      const eyeGlow = glowSprite(0xff2438, 0.9, 0.7);
+      eyeGlow.position.set(0, 2.24, 0.32);
+      const gunGlow = glowSprite(0xff8a2e, 0.8, 0.4);
+      gunGlow.position.set(0.7, 1.5, 0.9);
+      group.add(eyeGlow, gunGlow);
+
+      o.top = 2.45;
+      o.halfW = 0.8;
+      o.halfD = 0.55;
+      o.fireTimer = rand(0.2, 0.8);
+      o.armed = false;
+      o.animate = (time) => {
+        const pulse = 0.5 + Math.sin(time * 7 + o.z * 0.2) * 0.5;
+        eyeGlow.material.opacity = 0.35 + pulse * 0.35;
+        gunGlow.material.opacity = 0.12 + pulse * 0.2;
+      };
+    } else if (type === "target") {
+      const disc = new THREE.Mesh(this.geo.targetDisc, this.mats.targetBase);
+      disc.rotation.x = -Math.PI / 2;
+      disc.position.y = 0.02;
+      disc.receiveShadow = false;
+      group.add(disc);
+
+      const outer = new THREE.Mesh(this.geo.targetRing, this.mats.targetRing);
+      outer.rotation.x = -Math.PI / 2;
+      outer.position.y = 0.035;
+      group.add(outer);
+
+      const inner = new THREE.Mesh(this.geo.targetRingInner, this.mats.targetHot);
+      inner.rotation.x = -Math.PI / 2;
+      inner.position.y = 0.04;
+      group.add(inner);
+
+      const dot = new THREE.Mesh(this.geo.targetDot, this.mats.targetHot);
+      dot.rotation.x = -Math.PI / 2;
+      dot.position.y = 0.045;
+      group.add(dot);
+
+      const cross = new THREE.Group();
+      const barA = box(this.mats.targetRing, 1.55, 0.02, 0.06, 0, 0, 0);
+      const barB = box(this.mats.targetRing, 0.06, 0.02, 1.55, 0, 0, 0);
+      barA.castShadow = false;
+      barA.receiveShadow = false;
+      barB.castShadow = false;
+      barB.receiveShadow = false;
+      cross.add(barA, barB);
+      cross.position.y = 0.05;
+      group.add(cross);
+
+      const glow = glowSprite(0xff2438, 1.6, 0.28);
+      glow.position.y = 0.16;
+      group.add(glow);
+
+      o.top = 0.12;
+      o.halfW = 0.98;
+      o.halfD = 0.98;
+      o.shot = false;
+      o.glow = glow;
+      o.animate = (time) => {
+        const p = 0.5 + Math.sin(time * 4.2 + o.z * 0.13) * 0.5;
+        o.glow.material.opacity = 0.16 + p * 0.2;
+        o.glow.scale.setScalar(1.4 + p * 0.3);
+        cross.rotation.y = time * 1.1;
+        outer.scale.setScalar(1 + Math.sin(time * 3.4 + o.z * 0.2) * 0.035);
+      };
+    } else if (type === "targetArch") {
+      const postL = box(this.mats.metal, 0.3, 5.2, 0.36, -4.5, 2.6, 0);
+      const postR = box(this.mats.metal, 0.3, 5.2, 0.36, 4.5, 2.6, 0);
+      group.add(postL, postR);
+
+      [-4.5, 4.5].forEach((x) => {
+        const strip = box(this.mats.targetRing, 0.06, 4.6, 0.08, x, 2.5, -0.2);
+        strip.castShadow = false;
+        group.add(strip);
+
+        const lamp = new THREE.Mesh(this.geo.lamp, this.mats.red);
+        lamp.scale.setScalar(1.7);
+        lamp.position.set(x, 5.0, -0.2);
+        group.add(lamp);
+
+        const glow = glowSprite(0xff2438, 1.5, 0.7);
+        glow.position.set(x, 5.0, -0.2);
+        group.add(glow);
+      });
+
+      const beam = box(this.mats.dark, 9.4, 0.22, 0.4, 0, 5.25, 0);
+      group.add(beam);
+
+      const sign = new THREE.Mesh(this.geo.plane, this.mats.targetSign);
+      sign.scale.set(4.2, 0.92, 1);
+      sign.position.set(0, 4.62, -0.28);
+      group.add(sign);
+
+      const floorStrip = box(this.mats.targetRing, 8.8, 0.02, 0.16, 0, 0.02, 0);
+      floorStrip.castShadow = false;
+      floorStrip.receiveShadow = false;
+      group.add(floorStrip);
+
+      o.noCollide = true;
+      o.top = 0;
+      o.halfW = 0;
+      o.halfD = 0.2;
     }
 
     return o;
@@ -869,6 +1755,9 @@ export class World {
 
     const coin = {
       group,
+      body,
+      ring,
+      halo,
       x: LANES[lane],
       z,
       y,
@@ -906,22 +1795,37 @@ export class World {
   /*  POWER-UPS (jump boost / shield)                                  */
   /* ================================================================ */
   addPowerup(kind, lane, z) {
-    const isBoost = kind === "boost";
-    const mats = isBoost
-      ? {
-          core: this.mats.boostCore,
-          ring: this.mats.boostRing,
-          beam: this.mats.boostBeam,
-          beamSoft: this.mats.boostBeamSoft,
-          halo: this.mats.boostGlow,
-        }
-      : {
-          core: this.mats.shieldCore,
-          ring: this.mats.shieldRing,
-          beam: this.mats.shieldBeam,
-          beamSoft: this.mats.shieldBeamSoft,
-          halo: this.mats.shieldGlow,
-        };
+    const palettes = {
+      boost: {
+        core: this.mats.boostCore,
+        ring: this.mats.boostRing,
+        beam: this.mats.boostBeam,
+        beamSoft: this.mats.boostBeamSoft,
+        halo: this.mats.boostGlow,
+      },
+      shield: {
+        core: this.mats.shieldCore,
+        ring: this.mats.shieldRing,
+        beam: this.mats.shieldBeam,
+        beamSoft: this.mats.shieldBeamSoft,
+        halo: this.mats.shieldGlow,
+      },
+      magnet: {
+        core: this.mats.magnetCore,
+        ring: this.mats.magnetRing,
+        beam: this.mats.magnetBeam,
+        beamSoft: this.mats.magnetBeamSoft,
+        halo: this.mats.magnetGlow,
+      },
+      double: {
+        core: this.mats.doubleCore,
+        ring: this.mats.doubleRing,
+        beam: this.mats.doubleBeam,
+        beamSoft: this.mats.doubleBeamSoft,
+        halo: this.mats.doubleGlow,
+      },
+    };
+    const mats = palettes[kind] || palettes.shield;
 
     const group = new THREE.Group();
     // coin-sized core
@@ -961,6 +1865,7 @@ export class World {
   laneIsBlocked(lane, z, pad = 7) {
     const lx = LANES[lane];
     for (const o of this.obstacles) {
+      if (o.noCollide) continue;
       if (Math.abs(o.x - lx) < o.halfW + 0.6 && Math.abs(o.z - z) < o.halfD + pad) {
         return true;
       }
@@ -969,17 +1874,32 @@ export class World {
   }
 
   trySpawnPowerup(kind, z) {
+    const nextKey =
+      kind === "boost"
+        ? "nextBoost"
+        : kind === "shield"
+          ? "nextShield"
+          : kind === "magnet"
+            ? "nextMagnet"
+            : "nextDouble";
+    const delay =
+      kind === "boost"
+        ? rand(600, 900)
+        : kind === "shield"
+          ? rand(450, 650)
+          : kind === "magnet"
+            ? rand(520, 820)
+            : rand(560, 860);
+
     const free = [0, 1, 2].filter((lane) => !this.laneIsBlocked(lane, z));
     if (free.length === 0) {
       // everything is busy around this depth — retry a bit later
-      if (kind === "boost") this.nextBoost = this.distance + rand(35, 60);
-      else this.nextShield = this.distance + rand(35, 60);
+      this[nextKey] = this.distance + rand(35, 60);
       return false;
     }
     const lane = pick(free);
     this.addPowerup(kind, lane, z + rand(-2, 2));
-    if (kind === "boost") this.nextBoost = this.distance + rand(600, 900);
-    else this.nextShield = this.distance + rand(450, 650);
+    this[nextKey] = this.distance + delay;
     return true;
   }
 
@@ -993,16 +1913,25 @@ export class World {
       if (player.y > 2.4 || player.y + height < 0.3) continue;
 
       u.collected = true;
-      const isBoost = u.kind === "boost";
-      const burst = glowSprite(isBoost ? 0x9d7bff : 0x62ffc4, 2.1, 0.9);
+      const burstColors = {
+        boost: 0x9d7bff,
+        shield: 0x62ffc4,
+        magnet: 0xff4b5c,
+        double: 0xffa64d,
+      };
+      const burst = glowSprite(burstColors[u.kind] || 0x62ffc4, 2.1, 0.9);
       burst.position.set(u.x, 1.0, u.z);
       this.group.add(burst);
       this.bursts.push({ sprite: burst, life: 0.45, maxLife: 0.45 });
 
-      if (isBoost) {
+      if (u.kind === "boost") {
         if (this.onBoost) this.onBoost();
-      } else if (this.onShield) {
-        this.onShield();
+      } else if (u.kind === "shield") {
+        if (this.onShield) this.onShield();
+      } else if (u.kind === "magnet") {
+        if (this.onMagnet) this.onMagnet();
+      } else if (u.kind === "double") {
+        if (this.onDouble) this.onDouble();
       }
     }
   }
@@ -1011,6 +1940,11 @@ export class World {
   /*  SHIELD: vaporize an obstacle that would have killed the runner  */
   /* ================================================================ */
   destroyObstacle(o) {
+    if (!o) return;
+    if (o.isLaser) {
+      this.destroyLaser(o);
+      return;
+    }
     const index = this.obstacles.indexOf(o);
     if (index < 0) return;
     this.obstacles.splice(index, 1);
@@ -1027,10 +1961,25 @@ export class World {
     }
   }
 
+  destroyLaser(l) {
+    const index = this.lasers.indexOf(l);
+    if (index < 0) return;
+    this.lasers.splice(index, 1);
+    this.group.remove(l.group);
+    l.glow.material.dispose();
+
+    for (let i = 0; i < 5; i++) {
+      const sprite = glowSprite(i % 2 === 0 ? 0xffffff : 0x62ffc4, rand(1.3, 2.1), 0.9);
+      sprite.position.set(l.x + rand(-0.8, 0.8), l.y + rand(-0.3, 0.3), l.z + rand(-0.3, 0.3));
+      this.group.add(sprite);
+      this.bursts.push({ sprite, life: rand(0.3, 0.5), maxLife: 0.5 });
+    }
+  }
+
   /* ================================================================ */
   /*  QUERIES                                                         */
   /* ================================================================ */
-  queryPlayer(player, sweep = 0, fall = 0) {
+  queryPlayer(player, sweep = 0, fall = 0, dt = 0) {
     const halfW = PLAYER.halfWidth;
     const halfD = PLAYER.halfDepth;
     const pxMin = player.x - halfW;
@@ -1045,6 +1994,7 @@ export class World {
     let hit = null;
 
     for (const o of this.obstacles) {
+      if (o.noCollide) continue;
       if (pxMax <= o.x - o.halfW || pxMin >= o.x + o.halfW) continue;
       const ozMin = o.z - o.halfD;
       const ozMax = o.z + o.halfD;
@@ -1068,23 +2018,41 @@ export class World {
       }
     }
 
+    // Robocop bolts are separate fast-moving projectiles. Their extra forward
+    // speed is included in the sweep so they cannot tunnel through the runner
+    // at low frame rates.
+    if (!hit) {
+      for (const l of this.lasers) {
+        const lzMin = l.z - l.halfD;
+        const lzMax = l.z + l.halfD + l.speed * dt;
+        if (pzMax <= lzMin || pzMin >= lzMax) continue;
+        if (pxMax <= l.x - l.halfW || pxMin >= l.x + l.halfW) continue;
+        if (pyMax <= l.y - l.halfH || pyMin >= l.y + l.halfH) continue;
+        hit = l;
+        break;
+      }
+    }
+
     return { support, hit };
   }
 
-  collectCoins(player) {
+  collectCoins(player, magnet = false, double = false) {
     const height = player.sliding > 0 ? PLAYER.slideHeight : PLAYER.standHeight;
-    const pyMin = player.y - 0.35;
-    const pyMax = player.y + height + 0.3;
+    const pyMin = player.y - (magnet ? 1.2 : 0.35);
+    const pyMax = player.y + height + (magnet ? 1.2 : 0.3);
+    const zReach = magnet ? 1.8 : 0.85;
+    const xReach = magnet ? 3.4 : 0.75;
+
     for (const c of this.coins) {
       if (c.collected) continue;
-      if (Math.abs(c.z) > 0.85) continue;
-      if (Math.abs(c.x - player.x) > 0.75) continue;
+      if (Math.abs(c.z) > zReach) continue;
+      if (Math.abs(c.x - player.x) > xReach) continue;
       if (c.y < pyMin || c.y > pyMax) continue;
 
       c.collected = true;
-      this.coinsCollected += 1;
+      this.coinsCollected += double ? 2 : 1;
 
-      const burst = glowSprite(0x9dfaff, 0.9, 0.9);
+      const burst = glowSprite(double ? 0xffa64d : 0x9dfaff, double ? 1.15 : 0.9, 0.9);
       burst.position.set(c.x, c.y, c.z);
       this.group.add(burst);
       this.bursts.push({ sprite: burst, life: 0.38, maxLife: 0.38 });

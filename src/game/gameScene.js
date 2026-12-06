@@ -3,11 +3,25 @@ import { World, LANES, PLAYER } from "./world.js";
 import { Runner } from "../graphics/player.js";
 import { Rain } from "../graphics/rain.js";
 import { buildSky } from "../graphics/sky.js";
+import { PoliceChase } from "../graphics/police.js";
+import { NukeStrike } from "../graphics/nuke.js";
 import { clamp, damp, rand } from "../core/utils.js";
 
 const START_SPEED = 15;
 const MAX_SPEED = 42;
 const BOOST_DURATION = 10;
+const MAGNET_DURATION = 15;
+const DOUBLE_DURATION = 15;
+const CHOICE_SCORE = 3000;
+const POLICE_SCORE = 5000;
+const TARGET_SCORE = 6000;
+const ROBOCOP_SCORE = 7000;
+const SEWER_ENTRY_SCORE = 10000;
+const SEWER_LENGTH = 2500;
+const POLICE_RETURN_AFTER = 1000;
+const SEWER_IN_DURATION = 1.8;
+const SEWER_OUT_DURATION = 1.8;
+const NUKE_AFTERMATH = 1.55;
 
 export class GameScene {
   constructor(app) {
@@ -23,11 +37,24 @@ export class GameScene {
 
     this.onGameOver = null;
     this.phase = "running";
+    this.crashType = null;
     this.time = 0;
     this.boost = 0;
     this.boostDuration = BOOST_DURATION;
+    this.magnet = 0;
+    this.doubleCoins = 0;
+    this.magnetDuration = MAGNET_DURATION;
+    this.doubleDuration = DOUBLE_DURATION;
     this.shield = false;
     this.shieldGrace = 0;
+    this.sewerStarted = false;
+    this.sewerFinished = false;
+    this.sewerActive = false;
+    this.sewerT = 0;
+    this.sewerStartScore = 0;
+    this.sewerEndScore = 0;
+    this.policeReturnPending = false;
+    this.policeReturnScore = 0;
 
     this.buildLights();
     buildSky(this.scene, { moon: true, stars: 900 });
@@ -42,12 +69,32 @@ export class GameScene {
       onShield: () => {
         this.activateShield();
       },
+      onTargetShot: () => {
+        this.app.audio.sfx("laser");
+      },
+      onRobocopShot: () => {
+        this.app.audio.sfx("roboLaser");
+      },
+      onPoliceSiren: () => {
+        this.app.audio.sfx("siren");
+      },
+      onMagnet: () => {
+        this.activateMagnet();
+      },
+      onDouble: () => {
+        this.activateDouble();
+      },
     });
 
     this.runner = new Runner();
     this.scene.add(this.runner.group);
 
     this.rain = new Rain(this.scene, 460);
+    this.police = new PoliceChase(this.scene);
+    this.world.police = this.police;
+    this.nuke = new NukeStrike(this.scene);
+    this.buildManhole();
+    this.buildCeilingHatch();
 
     this.player = {
       lane: 1,
@@ -102,17 +149,129 @@ export class GameScene {
   }
 
   /* ---------------------------------------------------------------- */
+  buildManhole() {
+    const group = new THREE.Group();
+    group.visible = false;
+    this.manhole = group;
+    this.scene.add(group);
+
+    const metal = new THREE.MeshStandardMaterial({
+      color: 0x1b222d,
+      metalness: 0.82,
+      roughness: 0.46,
+    });
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(1.05, 0.09, 10, 32), metal);
+    rim.rotation.x = -Math.PI / 2;
+    rim.position.y = 0.055;
+    group.add(rim);
+
+    const hole = new THREE.Mesh(
+      new THREE.CircleGeometry(0.96, 32),
+      new THREE.MeshBasicMaterial({ color: 0x02040a })
+    );
+    hole.rotation.x = -Math.PI / 2;
+    hole.position.y = 0.02;
+    group.add(hole);
+
+    const lid = new THREE.Mesh(new THREE.CircleGeometry(0.92, 32), metal);
+    lid.rotation.x = -Math.PI / 2;
+    lid.position.y = 0.075;
+    group.add(lid);
+    this.manholeLid = lid;
+
+    // small hazard bolts around the lid
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const bolt = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.045, 0.045, 0.035, 6),
+        new THREE.MeshStandardMaterial({ color: 0x2b3340, metalness: 0.9, roughness: 0.35 })
+      );
+      bolt.position.set(Math.cos(a) * 1.02, 0.07, Math.sin(a) * 1.02);
+      group.add(bolt);
+    }
+
+    group.position.set(0, 0, -6);
+  }
+
+  /* ---------------------------------------------------------------- */
+  buildCeilingHatch() {
+    const metal = new THREE.MeshStandardMaterial({
+      color: 0x1b222d,
+      metalness: 0.82,
+      roughness: 0.46,
+    });
+
+    const hatch = new THREE.Group();
+    hatch.visible = false;
+    hatch.position.set(0, 0, -6);
+    this.ceilingHatch = hatch;
+    this.scene.add(hatch);
+
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(1.05, 0.09, 10, 32), metal);
+    rim.rotation.x = -Math.PI / 2;
+    rim.position.y = 4.08;
+    hatch.add(rim);
+
+    const lid = new THREE.Mesh(new THREE.CircleGeometry(0.92, 32), metal);
+    lid.rotation.x = -Math.PI / 2 - 1.15;
+    lid.position.y = 4.14;
+    hatch.add(lid);
+    this.ceilingHatchLid = lid;
+
+    const ladder = new THREE.Group();
+    [-0.45, 0.45].forEach((x) => {
+      const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 4.0, 6), metal);
+      rail.position.set(x, 2.0, 0);
+      ladder.add(rail);
+    });
+    for (let i = 0; i < 9; i++) {
+      const rung = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.9, 6), metal);
+      rung.rotation.z = Math.PI / 2;
+      rung.position.set(0, 0.3 + i * 0.45, 0);
+      ladder.add(rung);
+    }
+    ladder.visible = false;
+    ladder.position.set(0, 0, -6);
+    this.exitLadder = ladder;
+    this.scene.add(ladder);
+  }
+
+  /* ---------------------------------------------------------------- */
   reset() {
     this.world.reset();
     this.phase = "running";
+    this.crashType = null;
     this.elapsed = 0;
     this.speed = START_SPEED;
     this.shake = 0;
     this.crashT = 0;
     this.time = 0;
     this.boost = 0;
+    this.magnet = 0;
+    this.doubleCoins = 0;
     this.shield = false;
     this.shieldGrace = 0;
+    this.world.magnetActive = false;
+    this.world.doubleCoins = false;
+    this.sewerStarted = false;
+    this.sewerFinished = false;
+    this.sewerActive = false;
+    this.sewerT = 0;
+    this.sewerStartScore = 0;
+    this.sewerEndScore = 0;
+    this.policeReturnPending = false;
+    this.policeReturnScore = 0;
+    this.choiceShown = false;
+    this.policeActive = false;
+    this.targetsActive = false;
+    this.robocopsActive = false;
+    this.nukeT = 0;
+    this.police.stop();
+    this.manhole.visible = false;
+    this.manholeLid.rotation.x = -Math.PI / 2;
+    this.ceilingHatch.visible = false;
+    this.exitLadder.visible = false;
+    this.nuke.reset();
     this.runner.boost = false;
     this.runner.setShield(false);
     this.player = {
@@ -168,6 +327,18 @@ export class GameScene {
     this.app.onShieldStarted();
   }
 
+  activateMagnet() {
+    this.magnet = MAGNET_DURATION;
+    this.app.audio.sfx("magnet");
+    this.app.onMagnetStarted();
+  }
+
+  activateDouble() {
+    this.doubleCoins = DOUBLE_DURATION;
+    this.app.audio.sfx("double");
+    this.app.onDoubleStarted();
+  }
+
   /* ---------------------------------------------------------------- */
   action(name) {
     if (this.phase !== "running") return;
@@ -207,8 +378,21 @@ export class GameScene {
   }
 
   /* ---------------------------------------------------------------- */
-  crash() {
+  absorbHit(hit = null) {
+    this.shield = false;
+    this.shieldGrace = 0.35;
+    if (hit) this.world.destroyObstacle(hit);
+    this.runner.setShield(false);
+    this.app.audio.sfx("shieldBreak");
+    this.app.onShieldBreak();
+    this.app.flashHit(true);
+    this.shake = Math.max(this.shake, 0.55);
+  }
+
+  /* ---------------------------------------------------------------- */
+  crash(type = null) {
     if (this.phase !== "running") return;
+    this.crashType = type;
     this.phase = "crashing";
     this.crashT = 0;
     this.shake = 1.5;
@@ -220,6 +404,69 @@ export class GameScene {
   }
 
   /* ---------------------------------------------------------------- */
+  startPolice() {
+    if (this.policeActive) return;
+    this.policeActive = true;
+    this.police.setAspect(this.camera.aspect);
+    this.police.start();
+    this.app.onPoliceStart();
+    this.shake = Math.max(this.shake, 0.85);
+  }
+
+  /* ---------------------------------------------------------------- */
+  startSewerEntry() {
+    if (this.sewerStarted || this.phase !== "running") return;
+    this.sewerStarted = true;
+    this.sewerActive = false;
+    this.sewerT = 0;
+    this.phase = "sewerIn";
+    const stats = this.getStats();
+    this.sewerStartScore = stats.score;
+    this.sewerEndScore = stats.score + SEWER_LENGTH;
+
+    // the pursuit breaks off — the drones lose the runner in the tunnels
+    this.policeActive = false;
+    this.police.stop();
+    this.world.targetsEnabled = false;
+    this.world.robocopsEnabled = false;
+    this.world.nextTargetZone = Infinity;
+    this.world.nextRobocopZone = Infinity;
+
+    this.manhole.visible = true;
+    this.manholeLid.rotation.x = -Math.PI / 2;
+    this.ceilingHatch.visible = false;
+    this.exitLadder.visible = false;
+    this.rain.setEnabled(false);
+    this.app.onSewerStart();
+  }
+
+  /* ---------------------------------------------------------------- */
+  startSewerExit() {
+    if (this.sewerFinished || this.phase !== "running") return;
+    this.sewerFinished = true;
+    this.sewerT = 0;
+    this.phase = "sewerOut";
+    this.manhole.visible = false;
+    this.ceilingHatch.visible = true;
+    this.exitLadder.visible = true;
+    this.app.onSewerEnd();
+  }
+
+  /* ---------------------------------------------------------------- */
+  startNuke() {
+    if (this.phase !== "running") return;
+    this.phase = "nuking";
+    this.nukeT = 0;
+    this.boost = 0;
+    this.shield = false;
+    this.runner.boost = false;
+    this.runner.setShield(false);
+    this.nuke.launch();
+    this.app.audio.sfx("whistle");
+    this.app.audio.setDucked(true);
+  }
+
+  /* ---------------------------------------------------------------- */
   update(dt) {
     this.time += dt;
 
@@ -227,19 +474,156 @@ export class GameScene {
       this.elapsed += dt;
       this.speed = Math.min(MAX_SPEED, START_SPEED + this.elapsed * 0.58);
       this.boost = Math.max(0, this.boost - dt);
+      this.magnet = Math.max(0, this.magnet - dt);
+      this.doubleCoins = Math.max(0, this.doubleCoins - dt);
+      this.world.magnetActive = this.magnet > 0;
+      this.world.doubleCoins = this.doubleCoins > 0;
 
       this.updatePlayer(dt);
       if (this.phase === "running") {
-        this.world.update(dt, this.speed);
-        this.world.collectCoins(this.player);
+        this.world.update(dt, this.speed, this.player);
+        if (this.world.policeShotHit) {
+          this.world.policeShotHit = false;
+          if (this.shield) {
+            this.absorbHit(null);
+          } else if (this.shieldGrace <= 0) {
+            this.crash();
+            return;
+          }
+        }
+        this.world.collectCoins(this.player, this.magnet > 0, this.doubleCoins > 0);
         this.world.collectPickups(this.player);
         this.rain.update(dt, this.speed, this.player.x, 7);
+
+        const stats = this.getStats();
+        if (!this.choiceShown && stats.score >= CHOICE_SCORE) {
+          this.choiceShown = true;
+          this.app.showEndingChoice(stats);
+        } else if (
+          !this.policeActive &&
+          !this.policeReturnPending &&
+          !this.sewerActive &&
+          stats.score >= POLICE_SCORE
+        ) {
+          this.startPolice();
+        }
+        if (!this.targetsActive && stats.score >= TARGET_SCORE) {
+          this.targetsActive = true;
+          this.world.enableTargets();
+          this.app.onTargetsStart();
+        }
+        if (!this.robocopsActive && stats.score >= ROBOCOP_SCORE) {
+          this.robocopsActive = true;
+          this.world.enableRobocops();
+          this.app.onRobocopsStart();
+        }
+        if (!this.sewerStarted && stats.score >= SEWER_ENTRY_SCORE) {
+          this.startSewerEntry();
+        } else if (
+          this.sewerActive &&
+          !this.sewerFinished &&
+          stats.score >= this.sewerEndScore
+        ) {
+          this.startSewerExit();
+        } else if (
+          this.policeReturnPending &&
+          !this.policeActive &&
+          stats.score >= this.policeReturnScore
+        ) {
+          this.startPolice();
+          this.targetsActive = true;
+          this.world.enableTargets();
+          this.robocopsActive = true;
+          this.world.enableRobocops();
+        }
+      }
+      this.police.update(dt, this.player, false);
+    } else if (this.phase === "sewerIn") {
+      this.sewerT += dt;
+      this.speed = damp(this.speed, 0, 4, dt);
+      this.world.update(dt, this.speed, this.player);
+
+      const k = clamp(this.sewerT / SEWER_IN_DURATION, 0, 1);
+      const ease = (v) => v * v * (3 - 2 * v);
+      const moveK = ease(clamp(k / 0.55, 0, 1));
+      const dropK = ease(clamp((k - 0.55) / 0.45, 0, 1));
+
+      this.runner.update(dt, dropK > 0 ? "jump" : "run", 0);
+      this.manholeLid.rotation.x = -Math.PI / 2 - ease(clamp(k / 0.3, 0, 1)) * 1.15;
+      this.runner.group.position.set(0, -1.75 * dropK, -6 * moveK);
+      this.runner.group.rotation.set(0, 0, 0);
+      this.runner.contactShadow.material.opacity = 0.5 * (1 - dropK);
+
+      if (this.sewerT >= SEWER_IN_DURATION) {
+        this.world.setSewerMode(true);
+        this.sewerActive = true;
+        this.phase = "running";
+        this.manhole.visible = false;
+        this.ceilingHatch.visible = true;
+        this.runner.group.position.set(0, 0, 0);
+        this.runner.group.rotation.set(0, 0, 0);
+        this.runner.contactShadow.material.opacity = 0.5;
+        this.app.audio.sfx("siren");
+      }
+    } else if (this.phase === "sewerOut") {
+      this.sewerT += dt;
+      this.speed = damp(this.speed, 0, 4, dt);
+      this.world.update(dt, this.speed, this.player);
+
+      const k = clamp(this.sewerT / SEWER_OUT_DURATION, 0, 1);
+      const ease = (v) => v * v * (3 - 2 * v);
+      const moveK = ease(clamp(k / 0.35, 0, 1));
+      const riseK = ease(clamp((k - 0.35) / 0.65, 0, 1));
+
+      this.ceilingHatch.visible = true;
+      this.exitLadder.visible = true;
+      this.runner.update(dt, riseK > 0 ? "jump" : "run", 0);
+      this.runner.group.position.set(0, 4.0 * riseK, -6 * moveK);
+      this.runner.group.rotation.set(0, 0, 0);
+      this.runner.contactShadow.material.opacity = 0.5 * (1 - riseK);
+
+      if (this.sewerT >= SEWER_OUT_DURATION) {
+        this.world.setSewerMode(false);
+        this.sewerActive = false;
+        this.phase = "running";
+        this.ceilingHatch.visible = false;
+        this.exitLadder.visible = false;
+        this.runner.group.position.set(0, 0, 0);
+        this.runner.group.rotation.set(0, 0, 0);
+        this.runner.contactShadow.material.opacity = 0.5;
+        const stats = this.getStats();
+        this.policeReturnPending = true;
+        this.policeReturnScore = stats.score + POLICE_RETURN_AFTER;
+        this.rain.setEnabled(this.app.settings.get("quality") === "high");
+        this.app.audio.sfx("siren");
+      }
+    } else if (this.phase === "nuking") {
+      this.nukeT += dt;
+      this.speed = damp(this.speed, 0, 3.2, dt);
+      this.world.update(dt, this.speed, this.player);
+      this.rain.update(dt, this.speed, this.player.x, 7);
+      this.runner.update(dt, "idle", 0);
+
+      const event = this.nuke.update(dt);
+      if (event === "impact") {
+        this.shake = 3.4;
+        this.app.onNukeImpact();
+      }
+
+      // the ground rumble grows while the warhead is falling
+      const progress = clamp(this.nukeT / this.nuke.fallTime, 0, 1);
+      this.shake = Math.max(this.shake, progress * 0.55);
+
+      if (this.nukeT >= this.nuke.fallTime + NUKE_AFTERMATH) {
+        this.phase = "over";
+        if (this.onGameOver) this.onGameOver(this.getStats(), "nuke");
       }
     } else if (this.phase === "crashing") {
       this.crashT += dt;
       this.speed = damp(this.speed, 0, 4, dt);
-      this.world.update(dt, this.speed);
+      this.world.update(dt, this.speed, this.player);
       this.rain.update(dt, this.speed, this.player.x, 7);
+      this.police.update(dt, this.player, true);
 
       const k = clamp(this.crashT / 1.0, 0, 1);
       this.runner.update(dt, "dead", 0);
@@ -252,13 +636,19 @@ export class GameScene {
       if (this.crashT > 1.15) {
         this.phase = "over";
         this.shake = 0.25;
-        if (this.onGameOver) this.onGameOver(this.getStats());
+        if (this.onGameOver) {
+          this.onGameOver(
+            this.getStats(),
+            this.crashType || (this.policeActive ? "police" : "crash")
+          );
+        }
       }
     } else {
       // game over: keep the scene alive but frozen
-      this.world.update(dt, 0);
+      this.world.update(dt, 0, this.player);
       this.runner.update(dt, "dead", 0);
       this.runner.group.rotation.z -= dt * 0.05;
+      this.police.update(dt, this.player, this.policeActive);
     }
 
     this.updateCamera(dt);
@@ -284,18 +674,17 @@ export class GameScene {
     const fall = !p.grounded && p.vy < 0 ? -p.vy * dt : 0;
 
     const sweep = this.speed * dt * 0.9;
-    const q = this.world.queryPlayer(p, sweep, fall);
+    const q = this.world.queryPlayer(p, sweep, fall, dt);
     if (q.hit) {
+      // A flooded trench is a fall, not an impact: neither the shield nor
+      // its shockwave can save the runner here.
+      if (q.hit.lethal || q.hit.type === "ditch") {
+        this.crash("ditch");
+        return;
+      }
       if (this.shield) {
         // one-time save: vaporize the obstacle and keep running
-        this.shield = false;
-        this.shieldGrace = 0.35;
-        this.world.destroyObstacle(q.hit);
-        this.runner.setShield(false);
-        this.app.audio.sfx("shieldBreak");
-        this.app.onShieldBreak();
-        this.app.flashHit(true);
-        this.shake = Math.max(this.shake, 0.55);
+        this.absorbHit(q.hit);
       } else if (this.shieldGrace > 0) {
         // the shockwave is still active — clear anything overlapping too
         this.world.destroyObstacle(q.hit);
@@ -352,6 +741,37 @@ export class GameScene {
 
   /* ---------------------------------------------------------------- */
   updateCamera(dt) {
+    if (this.phase === "sewerIn") {
+      const k = clamp(this.sewerT / SEWER_IN_DURATION, 0, 1);
+      // Stay at street level while the runner walks to the open manhole and
+      // drops through it. The camera must not follow him under the floor.
+      this.camera.position.x = damp(this.camera.position.x, 0, 4, dt);
+      this.camera.position.y = damp(this.camera.position.y, 3.05, 4, dt);
+      this.camera.position.z = damp(this.camera.position.z, 4.8, 4, dt);
+      this.lookTarget.x = damp(this.lookTarget.x, 0, 5, dt);
+      this.lookTarget.y = damp(this.lookTarget.y, 1.4 - k * 0.6, 5, dt);
+      this.lookTarget.z = -6.0;
+      this.camera.lookAt(this.lookTarget);
+      this.camera.fov = damp(this.camera.fov, 58, 2, dt);
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+
+    if (this.phase === "sewerOut") {
+      const k = clamp(this.sewerT / SEWER_OUT_DURATION, 0, 1);
+      // Watch the runner climb the ladder and leave through the ceiling hatch.
+      this.camera.position.x = damp(this.camera.position.x, 0, 4, dt);
+      this.camera.position.y = damp(this.camera.position.y, 2.9, 4, dt);
+      this.camera.position.z = damp(this.camera.position.z, 4.8, 4, dt);
+      this.lookTarget.x = damp(this.lookTarget.x, 0, 5, dt);
+      this.lookTarget.y = damp(this.lookTarget.y, 1.2 + k * 1.6, 5, dt);
+      this.lookTarget.z = -6.0;
+      this.camera.lookAt(this.lookTarget);
+      this.camera.fov = damp(this.camera.fov, 58, 2, dt);
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+
     const p = this.player;
     const t = this.time;
     const shakeEnabled = this.app.settings.get("shake");
@@ -366,17 +786,23 @@ export class GameScene {
     }
 
     const bob = Math.sin(t * 11) * 0.008 * (this.speed / MAX_SPEED);
+    const chase = this.policeActive ? 1 : 0;
+    const nuking = this.phase === "nuking";
     const targetX = p.x * 0.42;
-    const targetY = 2.93 + p.y * 0.34 + bob;
-    const targetZ = 6.0 + (this.speed - START_SPEED) * 0.016;
+    const targetY = 2.93 + p.y * 0.34 + bob + chase * 0.16;
+    const targetZ = 6.0 + (this.speed - START_SPEED) * 0.016 + chase * 0.85;
 
     this.camera.position.x = damp(this.camera.position.x, targetX + sx, 7, dt);
     this.camera.position.y = damp(this.camera.position.y, targetY + sy, 7, dt);
     this.camera.position.z = damp(this.camera.position.z, targetZ, 5, dt);
 
+    const sewerCutscene = this.phase === "sewerIn" || this.phase === "sewerOut";
     this.lookTarget.x = damp(this.lookTarget.x, p.x * 0.55, 8, dt);
-    this.lookTarget.y = damp(this.lookTarget.y, 1.28 + p.y * 0.3, 8, dt);
-    this.lookTarget.z = -8.5;
+    const lookY =
+      (nuking ? 4.2 : this.phase === "sewerOut" ? 2.4 : sewerCutscene ? 1.25 : 1.28) +
+      p.y * 0.3;
+    this.lookTarget.y = damp(this.lookTarget.y, lookY, 8, dt);
+    this.lookTarget.z = sewerCutscene ? -6 : -8.5;
     this.camera.lookAt(this.lookTarget);
 
     const targetFov = 58 + clamp((this.speed - START_SPEED) * 0.3, 0, 8);
@@ -410,5 +836,6 @@ export class GameScene {
   onResize(width, height) {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+    if (this.police) this.police.setAspect(this.camera.aspect);
   }
 }

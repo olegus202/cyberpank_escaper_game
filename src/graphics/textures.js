@@ -413,6 +413,49 @@ export function trainTexture() {
   return tex;
 }
 
+export function waterTexture() {
+  const key = "water";
+  if (cache.has(key)) return cache.get(key);
+  const size = 256;
+  const canvas = makeCanvas(size, size);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#071a22";
+  ctx.fillRect(0, 0, size, size);
+
+  // layered sine ripples
+  for (let layer = 0; layer < 4; layer++) {
+    ctx.save();
+    ctx.globalAlpha = 0.16 + layer * 0.05;
+    ctx.strokeStyle = layer % 2 ? "#3fd9d0" : "#61e3ff";
+    ctx.lineWidth = 2 + layer;
+    ctx.shadowColor = "#3fd9d0";
+    ctx.shadowBlur = 6;
+    for (let y = 0; y < size; y += 18 + layer * 6) {
+      ctx.beginPath();
+      for (let x = 0; x <= size; x += 8) {
+        const yy = y + Math.sin((x / size) * Math.PI * (3 + layer) + layer) * (3 + layer * 1.5);
+        if (x === 0) ctx.moveTo(x, yy);
+        else ctx.lineTo(x, yy);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // sparse glints
+  for (let i = 0; i < 70; i++) {
+    const x = Math.random() * size;
+    const y = Math.random() * size;
+    ctx.fillStyle = `rgba(180, 245, 255, ${Math.random() * 0.35 + 0.05})`;
+    ctx.fillRect(x, y, rand(1, 3), rand(1, 2));
+  }
+
+  const tex = canvasTexture(canvas, { repeat: [1, 2] });
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  cache.set(key, tex);
+  return tex;
+}
+
 /* ------------------------------------------------------------------ */
 /*  Energy fence                                                       */
 /* ------------------------------------------------------------------ */

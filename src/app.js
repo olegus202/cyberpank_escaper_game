@@ -74,7 +74,7 @@ export class App {
     this.setupAudioUnlock();
     this.scheduleNamePrompt();
 
-    this.game.onGameOver = (stats) => this.handleGameOver(stats);
+    this.game.onGameOver = (stats, type) => this.handleGameOver(stats, type);
 
     window.addEventListener("resize", () => this.onResize());
     document.addEventListener("visibilitychange", () => {
@@ -96,8 +96,15 @@ export class App {
       hudHint: document.getElementById("hud-hint"),
       hudBoost: document.getElementById("hud-boost"),
       boostBar: document.getElementById("boost-bar"),
+      hudMagnet: document.getElementById("hud-magnet"),
+      magnetBar: document.getElementById("magnet-bar"),
+      hudDouble: document.getElementById("hud-double"),
+      doubleBar: document.getElementById("double-bar"),
       hudShield: document.getElementById("hud-shield"),
+      hudPolice: document.getElementById("hud-police"),
+      hudScreen: document.getElementById("screen-hud"),
       fade: document.getElementById("fade"),
+      nukeFlash: document.getElementById("nuke-flash"),
       loading: document.getElementById("loading"),
       music: document.getElementById("set-music"),
       outMusic: document.getElementById("out-music"),
@@ -111,6 +118,11 @@ export class App {
       overDist: document.getElementById("over-dist"),
       overCoins: document.getElementById("over-coins"),
       overBest: document.getElementById("over-best"),
+      overKicker: document.getElementById("over-kicker"),
+      overTitle: document.getElementById("over-title"),
+      overNote: document.getElementById("over-note"),
+      overPanel: document.querySelector(".over-panel"),
+      choiceScore: document.getElementById("choice-score"),
       newRecord: document.getElementById("new-record"),
       overOnline: document.getElementById("over-online"),
       overOnlineText: document.getElementById("over-online-text"),
@@ -154,14 +166,15 @@ export class App {
   }
 
   setupAudioUnlock() {
+    // Keep these listeners: if the OS/browser suspends the audio context
+    // later (phone call, audio-focus change, long idle), the next tap or key
+    // press wakes the soundtrack again.
     const unlock = () => {
       this.audio.resume();
       if (!this.audio.musicOn) this.audio.startMusic();
-      window.removeEventListener("pointerdown", unlock);
-      window.removeEventListener("keydown", unlock);
     };
-    window.addEventListener("pointerdown", unlock, { once: true });
-    window.addEventListener("keydown", unlock, { once: true });
+    window.addEventListener("pointerdown", unlock, { passive: true });
+    window.addEventListener("keydown", unlock);
   }
 
   /* ================================================================ */
@@ -241,6 +254,9 @@ export class App {
       case "records":
         this.openRecords();
         break;
+      case "changelog":
+        this.openChangelog();
+        break;
       case "refresh-records":
         this.loadRecords();
         break;
@@ -264,6 +280,12 @@ export class App {
         break;
       case "resume":
         this.resume();
+        break;
+      case "nuke":
+        this.chooseNuke();
+        break;
+      case "decline-nuke":
+        this.chooseContinue();
         break;
       case "restart":
         this.restart();
@@ -292,9 +314,14 @@ export class App {
       if (!this.nameModal.required) this.closeNameModal();
       return;
     }
+    if (this.state === "choice") {
+      this.chooseContinue();
+      return;
+    }
+    if (this.state === "ending") return;
     if (this.state === "playing") this.pause();
     else if (this.state === "paused") this.resume();
-    else if (this.state === "settings" || this.state === "records") {
+    else if (this.state === "settings" || this.state === "records" || this.state === "changelog") {
       this.state = "menu";
       this.showScreens(["menu"]);
     } else if (this.state === "gameover") {
@@ -304,10 +331,11 @@ export class App {
 
   handleConfirm() {
     if (this.nameModal) return;
+    if (this.state === "choice" || this.state === "ending") return;
     if (this.state === "menu") this.startGame();
     else if (this.state === "paused") this.resume();
     else if (this.state === "gameover") this.restart();
-    else if (this.state === "settings" || this.state === "records") {
+    else if (this.state === "settings" || this.state === "records" || this.state === "changelog") {
       this.state = "menu";
       this.showScreens(["menu"]);
     }
@@ -378,23 +406,113 @@ export class App {
     this.audio.sfx("click");
   }
 
+  /* ---------------------------------------------------------------- */
+  /*  Развилка на 3000 очков                                          */
+  /* ---------------------------------------------------------------- */
+
+  showEndingChoice(stats) {
+    if (this.state !== "playing") return;
+    this.state = "choice";
+    this.dom.choiceScore.textContent = formatNumber(stats.score);
+    this.showScreens(["hud", "choice"]);
+    this.audio.setDucked(true);
+    this.audio.sfx("alarm");
+  }
+
+  chooseContinue() {
+    if (this.state !== "choice") return;
+    this.state = "playing";
+    this.showScreens(["hud"]);
+    this.audio.setDucked(false);
+    this.audio.sfx("click");
+    this.toast("Протокол отменён · на 5000 выедет полиция");
+  }
+
+  chooseNuke() {
+    if (this.state !== "choice") return;
+    this.state = "ending";
+    this.showScreens(["hud"]);
+    this.audio.setDucked(true);
+    this.game.startNuke();
+  }
+
+  onNukeImpact() {
+    const el = this.dom.nukeFlash;
+    el.classList.remove("on");
+    void el.offsetWidth;
+    el.classList.add("on");
+    this.audio.sfx("nuke");
+  }
+
+  onPoliceStart() {
+    this.dom.hudPolice.hidden = false;
+    this.dom.hudScreen.classList.add("police");
+    this.toast("КИБЕР-ПОЛИЦИЯ ВЫЕХАЛА НА ОХОТУ");
+    this.audio.sfx("siren");
+  }
+
+  onTargetsStart() {
+    this.toast("ОГНЕВОЙ ПОЛИГОН · ПОЛИЦИЯ БЬЁТ НА ТВОЕЙ ВЫСОТЕ");
+  }
+
+  onRobocopsStart() {
+    this.toast("РОБОКОПЫ · ПРОСКОЛЬЗНИ ПОД ЛАЗЕРОМ ИЛИ СМЕНИ ЛИНИЮ");
+  }
+
+  onSewerStart() {
+    this.dom.hudPolice.hidden = true;
+    this.dom.hudScreen.classList.remove("police");
+    this.toast("СХОД В КАНАЛИЗАЦИЮ · ПОЛИЦИЯ ПОТЕРЯЛА ТЕБЯ");
+  }
+
+  onSewerEnd() {
+    this.toast("ТЫ ВЫБРАЛСЯ ИЗ КАНАЛИЗАЦИИ · ПОЛИЦИЯ ВЕРНЁТСЯ");
+  }
+
   toMenu() {
     this.transition(() => {
       this.active = this.menu;
       this.state = "menu";
       this.showScreens(["menu"]);
+      this.dom.hudPolice.hidden = true;
       this.updateBestUI();
       this.audio.setDucked(false);
     });
   }
 
-  handleGameOver(stats) {
-    if (this.state !== "playing") return;
+  handleGameOver(stats, type = "crash") {
+    if (this.state !== "playing" && this.state !== "ending") return;
     const isRecord = this.settings.submitScore(stats.score);
     this.state = "gameover";
     this.showScreens(["hud", "gameover"]);
     this.dom.hudBoost.hidden = true;
+    this.dom.hudMagnet.hidden = true;
+    this.dom.hudDouble.hidden = true;
     this.dom.hudShield.hidden = true;
+    this.dom.hudPolice.hidden = true;
+    this.dom.hudScreen.classList.remove("police");
+
+    const panel = this.dom.overPanel;
+    panel.classList.toggle("nuke", type === "nuke");
+    panel.classList.toggle("police", type === "police");
+
+    if (type === "nuke") {
+      this.dom.overKicker.textContent = "PROTOCOL-7 // ENDING 02 OF 02";
+      this.dom.overTitle.textContent = "ЯДЕРНЫЙ УДАР";
+      this.dom.overNote.textContent = "Ты нажал кнопку. Сектор стёрт с карты — и ты вместе с ним.";
+    } else if (type === "police") {
+      this.dom.overKicker.textContent = "CYBER POLICE // ENDING 01 OF 02";
+      this.dom.overTitle.textContent = "ПОЛИЦИЯ СХВАТИЛА";
+      this.dom.overNote.textContent = "Патруль настиг тебя после 5000 очков. Погоня окончена.";
+    } else if (type === "ditch") {
+      this.dom.overKicker.textContent = "SEWER FAILURE // RUN TERMINATED";
+      this.dom.overTitle.textContent = "УПАЛ В КАНАЛИЗАЦИЮ";
+      this.dom.overNote.textContent = "Ров с водой оказался глубже, чем казалось. Щит от падения не спасает.";
+    } else {
+      this.dom.overKicker.textContent = "CONNECTION LOST // ENDING 01 OF 02";
+      this.dom.overTitle.textContent = "ТЕБЯ ПОЙМАЛИ";
+      this.dom.overNote.textContent = "Ты врезался на скорости. Система забрала тебя.";
+    }
 
     this.dom.overScore.textContent = formatNumber(stats.score);
     this.dom.overDist.textContent = formatNumber(stats.distance);
@@ -470,6 +588,16 @@ export class App {
       (entry) => entry.name.toLowerCase() === key && entry.score >= score
     );
     return index >= 0 ? index + 1 : 0;
+  }
+
+  openChangelog() {
+    const show = () => {
+      this.active = this.menu;
+      this.state = "changelog";
+      this.showScreens(["changelog"]);
+    };
+    if (this.state === "menu") show();
+    else this.transition(show);
   }
 
   openRecords() {
@@ -680,7 +808,11 @@ export class App {
     this.lastCoins = -1;
     this.lastDistance = -1;
     this.dom.hudBoost.hidden = true;
+    this.dom.hudMagnet.hidden = true;
+    this.dom.hudDouble.hidden = true;
     this.dom.hudShield.hidden = true;
+    this.dom.hudPolice.hidden = true;
+    this.dom.hudScreen.classList.remove("police");
   }
 
   updateHud() {
@@ -708,6 +840,22 @@ export class App {
       this.dom.hudBoost.hidden = true;
     }
 
+    const magnet = this.game.magnet;
+    if (magnet > 0) {
+      this.dom.hudMagnet.hidden = false;
+      this.dom.magnetBar.style.width = `${clamp((magnet / this.game.magnetDuration) * 100, 0, 100)}%`;
+    } else if (!this.dom.hudMagnet.hidden) {
+      this.dom.hudMagnet.hidden = true;
+    }
+
+    const double = this.game.doubleCoins;
+    if (double > 0) {
+      this.dom.hudDouble.hidden = false;
+      this.dom.doubleBar.style.width = `${clamp((double / this.game.doubleDuration) * 100, 0, 100)}%`;
+    } else if (!this.dom.hudDouble.hidden) {
+      this.dom.hudDouble.hidden = true;
+    }
+
     this.dom.hudShield.hidden = !this.game.shield;
   }
 
@@ -717,6 +865,14 @@ export class App {
 
   onShieldStarted() {
     this.toast("Щит активен — поглотит одно столкновение");
+  }
+
+  onMagnetStarted() {
+    this.toast("МАГНИТ — монеты притягиваются 15 секунд");
+  }
+
+  onDoubleStarted() {
+    this.toast("МОНЕТЫ ×2 — удвоенный сбор 15 секунд");
   }
 
   onShieldBreak() {
@@ -847,16 +1003,23 @@ export class App {
     const dt = Math.min((now - this.lastTime) / 1000, 1 / 30);
     this.lastTime = now;
     this.time += dt;
+    this.audio.keepAlive();
 
     switch (this.state) {
       case "menu":
       case "settings":
       case "records":
+      case "changelog":
         this.menu.update(dt);
         break;
       case "playing":
         this.game.update(dt);
         this.updateHud();
+        break;
+      case "choice":
+        break;
+      case "ending":
+        this.game.update(dt);
         break;
       case "paused":
         break;

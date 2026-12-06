@@ -37,6 +37,9 @@
             <button class="btn" data-action="settings" type="button">
               <span class="btn-index">03</span><span>Настройки</span>
             </button>
+            <button class="btn" data-action="changelog" type="button">
+              <span class="btn-index">04</span><span>Обновления</span>
+            </button>
             <div class="best">
               <span class="best-label">Личный рекорд</span>
               <span class="best-value" data-best>0</span>
@@ -160,6 +163,43 @@
       </div>
     </section>
 
+    <!-- ================= ОБНОВЛЕНИЯ ================= -->
+    <section class="screen" id="screen-changelog" aria-label="Лист изменений">
+      <div class="panel changelog-panel">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker">SYSTEM LOG // VERSION 1.0</span>
+            <h2>Лист изменений</h2>
+          </div>
+          <div class="panel-mark">◈</div>
+        </header>
+
+        <div class="changelog-version">
+          <span class="changelog-version-label">Версия</span>
+          <b>1.0.0</b>
+          <span class="changelog-status">в разработке</span>
+        </div>
+
+        <div class="changelog-group">
+          <div class="changelog-group-title">Добавлено</div>
+          <div class="changelog-list">
+            <div class="changelog-item"><b>Ядерная развилка</b> — на 3000 очков появляется красная кнопка: можно запустить удар или продолжить бег.</div>
+            <div class="changelog-item"><b>Кибер-полиция</b> — после 5000 очков за игроком вылетают перехватчики.</div>
+            <div class="changelog-item"><b>Огневые полигоны</b> — после 6000 очков на дороге появляются мишени, по которым стреляет полиция.</div>
+            <div class="changelog-item"><b>Робокопы</b> — после 7000 очков иногда появляются патрули с лазерами.</div>
+            <div class="changelog-item"><b>Буст-прыжок и щит</b> — временные усиления на трассе.</div>
+            <div class="changelog-item"><b>Онлайн-рекорды</b> — таблица лидеров с позывным.</div>
+            <div class="changelog-item"><b>Процедурный город</b> — неоновые здания, поезда и погода без внешних ассетов.</div>
+          </div>
+        </div>
+
+        <footer class="panel-foot">
+          <span></span>
+          <button class="btn btn-primary btn-sm" data-action="back-menu" type="button">Назад</button>
+        </footer>
+      </div>
+    </section>
+
     <!-- ================= HUD ================= -->
     <section class="screen" id="screen-hud" aria-label="Интерфейс игры">
       <div class="hud-top">
@@ -174,6 +214,12 @@
         </div>
 
         <div class="hud-right">
+          <div class="hud-police" id="hud-police" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M5 17h14M7 17v-3a5 5 0 0 1 10 0v3M12 4v2M4.5 7.5 6 9M19.5 7.5 18 9"/>
+            </svg>
+            <span>ПОЛИЦИЯ</span>
+          </div>
           <div class="hud-shield" id="hud-shield" hidden>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 2.6v5.3c0 4.6-3 7.7-7 9.7-4-2-7-5.1-7-9.7V5.6z"/></svg>
             <span class="shield-label">ЩИТ</span>
@@ -182,6 +228,16 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6M6 12l6-6 6 6"/></svg>
             <span class="boost-label">×2</span>
             <i class="boost-bar"><b id="boost-bar"></b></i>
+          </div>
+          <div class="hud-boost hud-magnet" id="hud-magnet" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v8a6 6 0 0 0 12 0V4h-4v8a2 2 0 0 1-4 0V4z"/></svg>
+            <span class="boost-label">МАГНИТ</span>
+            <i class="boost-bar"><b id="magnet-bar"></b></i>
+          </div>
+          <div class="hud-boost hud-double" id="hud-double" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 21 12 12 22 3 12Z"/></svg>
+            <span class="boost-label">×2 МОНЕТЫ</span>
+            <i class="boost-bar"><b id="double-bar"></b></i>
           </div>
           <div class="hud-coins">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 21 12 12 22 3 12Z"/></svg>
@@ -222,11 +278,47 @@
       </div>
     </section>
 
+    <!-- ================= ВЫБОР НА 3000 ================= -->
+    <section class="screen" id="screen-choice" aria-label="Критическое решение">
+      <div class="panel compact choice-panel">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker">PROTOCOL-7 // CRITICAL DECISION</span>
+            <h2>Нажать кнопку?</h2>
+          </div>
+          <div class="panel-mark">☢</div>
+        </header>
+
+        <p class="panel-text">
+          Система вывела на экран красную кнопку. Один запуск — и сектор перестанет существовать.
+        </p>
+
+        <div class="choice-score">
+          <span>Текущий счёт</span>
+          <b id="choice-score">3 000</b>
+        </div>
+
+        <div class="choice-warning"><i></i> решение необратимо</div>
+
+        <div class="panel-actions choice-actions">
+          <button class="btn btn-danger" data-action="nuke" type="button">
+            <span class="btn-index">01</span><span>Да</span>
+          </button>
+          <button class="btn" data-action="decline-nuke" type="button">
+            <span class="btn-index">02</span><span>Нет</span>
+          </button>
+        </div>
+
+        <div class="panel-foot-note">«Нет» — беги дальше. На 5000 очков выедет кибер-полиция.</div>
+      </div>
+    </section>
+
     <!-- ================= КОНЕЦ ИГРЫ ================= -->
     <section class="screen" id="screen-gameover" aria-label="Конец игры">
       <div class="panel over-panel">
-        <div class="over-kicker">CONNECTION LOST // YOU GOT CAUGHT</div>
-        <h2 class="over-title">ТЕБЯ ПОЙМАЛИ</h2>
+        <div class="over-kicker" id="over-kicker">CONNECTION LOST // ENDING 01 OF 02</div>
+        <h2 class="over-title" id="over-title">ТЕБЯ ПОЙМАЛИ</h2>
+        <p class="over-note" id="over-note">Ты врезался на скорости. Система забрала тебя.</p>
 
         <div class="over-stats">
           <div class="stat stat-main">
@@ -301,6 +393,7 @@
   </div>
 
   <div id="fade" aria-hidden="true"></div>
+  <div id="nuke-flash" aria-hidden="true"></div>
 
   <div id="loading">
     <div class="loader-ring"></div>
