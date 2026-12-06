@@ -576,12 +576,18 @@ export class App {
     }
 
     box.classList.add("ok");
-    text.textContent = "Результат отправлен в сеть";
+    text.textContent = res.skipped
+      ? "Лучший результат уже в сети — строка не изменилась"
+      : "Результат отправлен в сеть";
 
     const top = await this.leaderboard.top(100);
     if (!top.ok || this.state !== "gameover") return;
     const rank = this.findRank(top.scores, name, stats.score);
-    if (rank) text.textContent = `Онлайн-рекорд: #${rank} среди всех игроков`;
+    if (rank) {
+      text.textContent = res.skipped
+        ? `Лучший результат уже в сети · ваше место #${rank}`
+        : `Онлайн-рекорд: #${rank} среди всех игроков`;
+    }
   }
 
   findRank(scores, name, score) {

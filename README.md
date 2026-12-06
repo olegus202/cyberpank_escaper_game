@@ -112,14 +112,16 @@ POST-запросы. Поэтому рекорды не могут хранит�
        "scores": {
          ".read": true,
          ".indexOn": ["score"],
-         "$id": {
-           ".write": "!data.exists() && newData.exists()",
-           ".validate": "newData.hasChildren(['name','score','ts']) && newData.child('name').isString() && newData.child('name').val().length <= 16 && newData.child('score').isNumber() && newData.child('score').val() >= 0 && newData.child('score').val() <= 10000000"
+         "$player": {
+           ".write": "newData.exists() && newData.hasChildren(['name','score','ts']) && newData.child('name').isString() && newData.child('name').val().length >= 2 && newData.child('name').val().length <= 16 && newData.child('score').isNumber() && newData.child('score').val() >= 0 && newData.child('score').val() <= 10000000 && (!data.exists() || (data.child('score').isNumber() && data.child('score').val() < newData.child('score').val()))"
          }
        }
      }
    }
    ```
+
+   > Это **новые** правила. Старый вариант разрешал только создание записи,
+   > поэтому вторая попытка того же игрока получала `HTTP 401`.
 
 4. Скопируйте URL базы (вверху страницы, вида
    `https://my-game-default-rtdb.firebaseio.com`) и укажите его одним из
@@ -140,10 +142,32 @@ POST-запросы. Поэтому рекорды не могут хранит�
    const manualFirebaseURL = "https://my-game-default-rtdb.firebaseio.com";
    ```
 
-Правила разрешают только создание новых записей (без изменения и удаления),
-проверяют поля и ограничивают длину имени. Читать таблицу может кто угодно —
-это публичный рекорд, так и задумано. `indexOn` включает сортировку на сервере;
-без него игра сама отсортирует список, просто загрузит его целиком.
+### Один игрок — одна строка
+
+Рекорд пишется не в `scores` случайным ключом, а по адресу
+`scores/<позывной>.json` (ключ — позывной без учёта регистра). Поэтому:
+
+- у игрока всегда ровно одна строка в таблице;
+- строка обновляется **только новым рекордом** — забег хуже или равный
+  уже сохранённому не перезаписывает лучший результат (это проверяют и
+  серверные правила выше, и сама игра, поэтому ошибки `401` не будет);
+- удалить чужую строку или переписать её худшим счётом нельзя;
+- в позывном больше недоступны символы `.` `$` `#` `[` `]` `/` — они
+  запрещены в ключах Firebase, игра их вырезает.
+
+Читать таблицу может кто угодно — это публичный рекорд, так и задумано.
+`indexOn` включает сортировку на сервере; без него игра сама отсортирует
+список, просто загрузит его целиком.
+
+> **Если таблица уже содержит дубли** (строки, добавленные по старым
+> правилам со случайными ключами): в консоли Firebase удалите узел `scores`
+> целиком или дождитесь, пока игроки обновят рекорды. Игра такие старые
+> строки склеивает при отображении — показывает лучший из дублей, —
+> но пересоздать её собственный ключ она не может.
+
+> Без авторизации любой клиент может отправить любой позывной — это
+> ограничение статического сайта без сервера. Полная защита от подделки
+> требует Firebase Authentication или своего API.
 
 ### Вариант 2: Supabase
 
@@ -152,12 +176,12 @@ POST-запросы. Поэтому рекорды не могут хранит�
 
    ```sql
    create table public.scores (
-     id bigint generated always as identity primary key,
-     created_at timestamptz not null default now(),
+     player text primary key,                -- позывной без учёта регистра
      name text not null check (char_length(name) between 2 and 16),
      score integer not null check (score >= 0),
      distance integer not null default 0,
-     coins integer not null default 0
+     coins integer not null default 0,
+     created_at timestamptz not null default now()
    );
 
    alter table public.scores enable row level security;
@@ -167,7 +191,15 @@ POST-запросы. Поэтому рекорды не могут хранит�
 
    create policy "add score" on public.scores
      for insert with check (true);
+
+   -- своей строке разрешаем только становиться лучше
+   create policy "improve score" on public.scores
+     for update using (score < new.score) with check (score > 0);
    ```
+
+   Ключ `player` — позывной без учёта регистра, поэтому у игрока физически
+   не может быть двух строк: `insert` с `Prefer: resolution=merge-duplicates`
+   обновляет существующую.
 
 3. **Project Settings → API** — скопируйте `Project URL` и `anon public` ключ.
    Для GitHub Pages добавьте секреты `SUPABASE_URL`, `SUPABASE_ANON_KEY` и
@@ -185,10 +217,13 @@ npm run dev
 
 Сыграйте забег — на экране проигрыша появится строка «Онлайн-рекорд: #N».
 Откройте «Рекорды» — там будет общий список с подсветкой вашей строки.
+Сыграйте второй раз хуже: в таблице останется ваш лучший результат, а
+игра напишет «Лучший результат уже в сети · ваше место #N».
 
 > Бесплатный проект Supabase засыпает после недели без запросов; Firebase
-> не засыпает. Если сервис недоступен, игра не ломается — результаты
-> сохраняются локально и отправятся при следующей попытке.
+> не засыпает. Если сервис недоступен, игра не ломается — результат
+> виден в локальной таблице устройства, но в общий зачёт попадёт только
+> после удачной отправки (повторите забег, когда связь вернётся).
 
 ## Управление
 

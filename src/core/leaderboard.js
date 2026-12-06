@@ -20,11 +20,23 @@ export const NAME_LIMITS = { min: 2, max: 16 };
 export function sanitizeName(raw) {
   return String(raw ?? "")
     .replace(/[<>"'`\\]/g, "")
+    // reserved characters of the Firebase Realtime Database paths: a callsign
+    // doubles as the record key, so they cannot appear in it
+    .replace(/[.$#\[\]/]/g, "")
     // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f]/g, "")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, NAME_LIMITS.max);
+}
+
+/**
+ * Ключ записи в таблице. Один игрок = одна строка: рекорды хранятся под
+ * ключом из позывного (без учёта регистра), поэтому повторная отправка
+ * обновляет собственную строку, а не плодит новые.
+ */
+export function playerKey(name) {
+  return sanitizeName(name).toLowerCase();
 }
 
 export function isValidName(raw) {
@@ -77,6 +89,22 @@ function compareScores(a, b) {
   if (b.score !== a.score) return b.score - a.score;
   if (b.distance !== a.distance) return b.distance - a.distance;
   return b.ts - a.ts;
+}
+
+/**
+ * Оставляет по одной строке на игрока — с лучшим результатом.
+ * Нужно и для новых записей, и для старых строк, добавленных до того,
+ * как ключом стал позывной.
+ */
+function dedupeByPlayer(list) {
+  const best = new Map();
+  for (const entry of list) {
+    const key = playerKey(entry.name);
+    if (!key) continue;
+    const prev = best.get(key);
+    if (!prev || compareScores(entry, prev) < 0) best.set(key, entry);
+  }
+  return [...best.values()].sort(compareScores);
 }
 
 class HttpError extends Error {
@@ -142,6 +170,19 @@ class FirebaseBackend {
     this.url = databaseURL;
   }
 
+  /**
+   * Узел с записью игрока: позывной служит ключом, поэтому у каждого
+   * игрока ровно одна строка и она обновляется на месте.
+   */
+  scoreURL(name) {
+    return `${this.url}/scores/${encodeURIComponent(playerKey(name))}.json`;
+  }
+
+  async best(name) {
+    const data = await fetchJSON(this.scoreURL(name));
+    return normalizeEntry(data);
+  }
+
   async top(limit) {
     const order = encodeURIComponent('"score"');
     try {
@@ -157,8 +198,8 @@ class FirebaseBackend {
   }
 
   async submit(entry) {
-    await fetchJSON(`${this.url}/scores.json`, {
-      method: "POST",
+    await fetchJSON(this.scoreURL(entry.name), {
+      method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(entry),
     });
@@ -175,6 +216,13 @@ class SupabaseBackend {
     };
   }
 
+  async best(name) {
+    const key = encodeURIComponent(playerKey(name));
+    const query = `select=player,name,score,distance,coins&player=eq.${key}&limit=1`;
+    const data = await fetchJSON(`${this.url}/rest/v1/scores?${query}`, { headers: this.headers });
+    return Array.isArray(data) ? normalizeEntry(data[0]) : null;
+  }
+
   async top(limit) {
     const query = `select=name,score,distance,coins&order=score.desc,distance.desc&limit=${limit}`;
     const data = await fetchJSON(`${this.url}/rest/v1/scores?${query}`, { headers: this.headers });
@@ -184,8 +232,9 @@ class SupabaseBackend {
   async submit(entry) {
     await fetchJSON(`${this.url}/rest/v1/scores`, {
       method: "POST",
-      headers: { ...this.headers, Prefer: "return=minimal" },
+      headers: { ...this.headers, Prefer: "return=minimal,resolution=merge-duplicates" },
       body: JSON.stringify({
+        player: playerKey(entry.name),
         name: entry.name,
         score: entry.score,
         distance: entry.distance,
@@ -244,7 +293,7 @@ export class Leaderboard {
       const raw = localStorage.getItem(LOCAL_KEY);
       const parsed = raw ? JSON.parse(raw) : [];
       if (!Array.isArray(parsed)) return [];
-      return parsed.map(normalizeEntry).filter(Boolean).sort(compareScores);
+      return dedupeByPlayer(parsed.map(normalizeEntry).filter(Boolean));
     } catch {
       return [];
     }
@@ -252,7 +301,10 @@ export class Leaderboard {
 
   addLocal(entry) {
     const list = this.readLocal();
-    list.push(entry);
+    const key = playerKey(entry.name);
+    const idx = list.findIndex((e) => playerKey(e.name) === key);
+    if (idx < 0) list.push(entry);
+    else if (list[idx].score < entry.score) list[idx] = entry;
     const trimmed = list.sort(compareScores).slice(0, MAX_LOCAL);
     try {
       localStorage.setItem(LOCAL_KEY, JSON.stringify(trimmed));
@@ -271,7 +323,10 @@ export class Leaderboard {
     if (!this.backend) return { ok: false, reason: "off", scores: local };
 
     try {
-      const scores = await this.backend.top(limit);
+      // Берём с запасом: в старых базах у одного игрока могло быть
+      // несколько строк — после склейки по позывному их станет меньше.
+      const rows = await this.backend.top(Math.min(limit * 3, 200));
+      const scores = dedupeByPlayer(rows).slice(0, limit);
       return { ok: true, scores };
     } catch (error) {
       const offline = typeof navigator !== "undefined" && navigator.onLine === false;
@@ -285,13 +340,26 @@ export class Leaderboard {
     }
   }
 
-  /** Всегда пишет результат в локальный список, онлайн — по возможности. */
+  /**
+   * Один игрок = одна строка. Свою строку перезаписываем только новым
+   * рекордом: результат хуже или равный уже сохранённому не отправляем.
+   */
   async submit({ name, score, distance, coins }) {
     const clean = normalizeEntry({ name, score, distance, coins, ts: Date.now() });
     if (!clean) return { ok: false, reason: "invalid" };
 
     this.addLocal(clean);
     if (!this.backend) return { ok: false, reason: "off" };
+
+    let current = null;
+    try {
+      current = await this.backend.best(clean.name);
+    } catch {
+      current = null; // не удалось прочитать свою строку — попробуем записать
+    }
+    if (current && current.score >= clean.score) {
+      return { ok: true, skipped: true, best: current };
+    }
 
     try {
       await this.backend.submit(clean);
