@@ -566,10 +566,12 @@ export class App {
 
     if (!res.ok) {
       box.classList.add("err");
+      const detail = res.detail || "неизвестная ошибка";
+      const host = this.leaderboard.endpoint;
       text.textContent =
         res.reason === "offline"
           ? "Нет сети — результат сохранён локально"
-          : "Не удалось отправить — сохранено локально";
+          : `Не удалось отправить (${detail}${host ? `, ${host}` : ""}) — сохранено локально`;
       return;
     }
 
@@ -634,11 +636,19 @@ export class App {
         "ok"
       );
     } else if (res.reason === "off") {
-      this.setRecordsStatus("Онлайн-рекорды не подключены · локальные результаты", "warn");
+      this.setRecordsStatus(
+        "Онлайн-рекорды не подключены: не задан URL базы · локальные результаты",
+        "warn"
+      );
     } else if (res.reason === "offline") {
       this.setRecordsStatus("Нет сети · локальные результаты", "warn");
     } else {
-      this.setRecordsStatus("Не удалось загрузить · локальные результаты", "err");
+      const detail = res.detail || "неизвестная ошибка";
+      const host = this.leaderboard.endpoint;
+      this.setRecordsStatus(
+        `Не удалось загрузить: ${detail}${host ? ` · ${host}` : ""} · локальные результаты`,
+        "err"
+      );
     }
 
     if (!scores.length) {

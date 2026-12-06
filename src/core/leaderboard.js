@@ -83,7 +83,34 @@ class HttpError extends Error {
   constructor(status, url) {
     super(`HTTP ${status} ${url}`);
     this.status = status;
+    this.url = url;
   }
+}
+
+function hostOf(url) {
+  const match = /^https?:\/\/([^/]+)/i.exec(String(url || ""));
+  return match ? match[1] : "";
+}
+
+/**
+ * Короткое человекочитаемое объяснение сбоя — чтобы на экране было видно,
+ * что именно не так: правила, неправильный URL или недоступный сервис.
+ */
+function describeError(error) {
+  if (error instanceof HttpError) {
+    if (error.status === 401 || error.status === 403) {
+      return `HTTP ${error.status} · доступ запрещён, проверьте правила Firebase`;
+    }
+    if (error.status === 404) {
+      return `HTTP ${error.status} · база не найдена, нужен URL Realtime Database`;
+    }
+    if (error.status >= 500) {
+      return `HTTP ${error.status} · сервис недоступен`;
+    }
+    return `HTTP ${error.status}`;
+  }
+  if (error && error.name === "AbortError") return "сервис не ответил вовремя";
+  return "нет связи с сервисом (проверьте URL базы)";
 }
 
 async function fetchJSON(url, options = {}) {
@@ -207,6 +234,11 @@ export class Leaderboard {
     return Boolean(this.backend);
   }
 
+  /** Хост базы, к которому игра обращается — нужен для диагностики. */
+  get endpoint() {
+    return this.backend ? hostOf(this.backend.url) : "";
+  }
+
   readLocal() {
     try {
       const raw = localStorage.getItem(LOCAL_KEY);
@@ -243,7 +275,13 @@ export class Leaderboard {
       return { ok: true, scores };
     } catch (error) {
       const offline = typeof navigator !== "undefined" && navigator.onLine === false;
-      return { ok: false, reason: offline ? "offline" : "error", error, scores: local };
+      return {
+        ok: false,
+        reason: offline ? "offline" : "error",
+        detail: offline ? "браузер сообщает об отсутствии сети" : describeError(error),
+        error,
+        scores: local,
+      };
     }
   }
 
@@ -260,7 +298,12 @@ export class Leaderboard {
       return { ok: true };
     } catch (error) {
       const offline = typeof navigator !== "undefined" && navigator.onLine === false;
-      return { ok: false, reason: offline ? "offline" : "error", error };
+      return {
+        ok: false,
+        reason: offline ? "offline" : "error",
+        detail: offline ? "браузер сообщает об отсутствии сети" : describeError(error),
+        error,
+      };
     }
   }
 }
