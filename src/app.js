@@ -15,7 +15,12 @@ import {
   setName,
   sanitizeName,
   isValidName,
+  rankOf,
+  sortLabel,
+  SORTS,
 } from "./core/leaderboard.js";
+import { Profile } from "./core/profile.js";
+import { SKINS, SKIN_IDS, applySkin, findSkin } from "./graphics/skins.js";
 import { createNeonEnvironment } from "./graphics/environment.js";
 import { CyberFXShader } from "./graphics/fx.js";
 import { MenuScene } from "./game/menuScene.js";
@@ -28,6 +33,10 @@ export class App {
     this.settings = new Settings();
     this.audio = new AudioEngine(this.settings);
     this.leaderboard = new Leaderboard();
+    this.profile = new Profile(SKIN_IDS);
+    this.sortField = SORTS.some((s) => s.id === this.settings.get("recordsSort"))
+      ? this.settings.get("recordsSort")
+      : "score";
 
     this.canvas = document.getElementById("scene");
     this.renderer = new THREE.WebGLRenderer({
@@ -65,9 +74,11 @@ export class App {
     this.cacheDom();
     this.bindUI();
     this.applyQuality();
+    this.applySkins();
     this.syncSettingsUI();
     this.updateBestUI();
     this.syncPlayerName();
+    this.syncProfileUI();
     this.showScreens(["menu"]);
     this.onResize();
     this.setupInput();
@@ -128,6 +139,19 @@ export class App {
       overOnlineText: document.getElementById("over-online-text"),
       recordsStatus: document.getElementById("records-status"),
       recordsList: document.getElementById("records-list"),
+      recordsSortButtons: Array.from(
+        document.querySelectorAll('[data-action="sort-records"]')
+      ),
+      meDistance: document.getElementById("me-distance"),
+      meCoins: document.getElementById("me-coins"),
+      meChips: document.getElementById("me-chips"),
+      meRank: document.getElementById("me-rank"),
+      shopGrid: document.getElementById("shop-grid"),
+      shopBank: document.getElementById("shop-bank"),
+      shopTotal: document.getElementById("shop-total"),
+      shopSpent: document.getElementById("shop-spent"),
+      coinBadges: Array.from(document.querySelectorAll("[data-coins-bank]")),
+      coinTotals: Array.from(document.querySelectorAll("[data-coins-total]")),
       nameModal: document.getElementById("name-modal"),
       nameInput: document.getElementById("name-input"),
       nameCount: document.getElementById("name-count"),
@@ -184,7 +208,7 @@ export class App {
       if (!button) return;
       const action = button.dataset.action;
       this.audio.sfx("click");
-      this.handleUIAction(action);
+      this.handleUIAction(action, button);
     });
 
     this.dom.music.addEventListener("input", () => {
@@ -242,7 +266,7 @@ export class App {
     });
   }
 
-  handleUIAction(action) {
+  handleUIAction(action, button = null) {
     switch (action) {
       case "play":
         this.startGame();
@@ -253,6 +277,18 @@ export class App {
         break;
       case "records":
         this.openRecords();
+        break;
+      case "shop":
+        this.openShop();
+        break;
+      case "buy-skin":
+        if (button?.dataset.skin) this.buySkin(button.dataset.skin);
+        break;
+      case "select-skin":
+        if (button?.dataset.skin) this.selectSkin(button.dataset.skin);
+        break;
+      case "sort-records":
+        if (button?.dataset.sort) this.setRecordsSort(button.dataset.sort);
         break;
       case "changelog":
         this.openChangelog();
@@ -274,6 +310,7 @@ export class App {
         this.state = "menu";
         this.showScreens(["menu"]);
         this.updateBestUI();
+        this.syncProfileUI();
         break;
       case "pause":
         this.pause();
@@ -321,12 +358,22 @@ export class App {
     if (this.state === "ending") return;
     if (this.state === "playing") this.pause();
     else if (this.state === "paused") this.resume();
-    else if (this.state === "settings" || this.state === "records" || this.state === "changelog") {
+    else if (this.isMenuScreen()) {
       this.state = "menu";
       this.showScreens(["menu"]);
     } else if (this.state === "gameover") {
       this.toMenu();
     }
+  }
+
+  /** Экраны, которые открываются из меню и возвращаются в него по Esc/Enter. */
+  isMenuScreen() {
+    return (
+      this.state === "settings" ||
+      this.state === "records" ||
+      this.state === "changelog" ||
+      this.state === "shop"
+    );
   }
 
   handleConfirm() {
@@ -335,7 +382,7 @@ export class App {
     if (this.state === "menu") this.startGame();
     else if (this.state === "paused") this.resume();
     else if (this.state === "gameover") this.restart();
-    else if (this.state === "settings" || this.state === "records" || this.state === "changelog") {
+    else if (this.isMenuScreen()) {
       this.state = "menu";
       this.showScreens(["menu"]);
     }
@@ -476,6 +523,7 @@ export class App {
       this.showScreens(["menu"]);
       this.dom.hudPolice.hidden = true;
       this.updateBestUI();
+      this.syncProfileUI();
       this.audio.setDucked(false);
     });
   }
@@ -527,6 +575,15 @@ export class App {
 
     this.dom.overOnline.hidden = true;
     this.dom.overOnline.className = "over-online";
+
+    // монеты забега падают в аккаунт: они копятся, тратятся в магазине
+    // и именно они уходят в колонку «Монеты» онлайн-таблицы
+    this.profile.addRun({
+      coins: stats.coins,
+      distance: stats.distance,
+      chips: stats.coins,
+    });
+    this.syncProfileUI();
     this.submitRun(stats);
   }
 
@@ -549,12 +606,12 @@ export class App {
       text.textContent = "Отправка результата…";
     }
 
+    // в сеть уходят итоги аккаунта, а не один забег: локальные рекорды
+    // и накопленные монеты «донесутся» при первой удачной отправке
     const name = getName() || "Игрок";
     const res = await this.leaderboard.submit({
       name,
-      score: stats.score,
-      distance: stats.distance,
-      coins: stats.coins,
+      ...this.profile.snapshot(this.settings.getBest()),
     });
 
     if (!enabled) {
@@ -563,6 +620,7 @@ export class App {
     }
 
     if (this.state !== "gameover") return;
+    this.syncProfileUI();
 
     if (!res.ok) {
       box.classList.add("err");
@@ -570,32 +628,23 @@ export class App {
       const host = this.leaderboard.endpoint;
       text.textContent =
         res.reason === "offline"
-          ? "Нет сети — результат сохранён локально"
+          ? "Нет сети — результаты сохранены в аккаунте"
           : `Не удалось отправить (${detail}${host ? `, ${host}` : ""}) — сохранено локально`;
       return;
     }
 
     box.classList.add("ok");
+    const coins = formatNumber(res.row?.coins ?? this.profile.get("coins"));
     text.textContent = res.skipped
-      ? "Лучший результат уже в сети — строка не изменилась"
-      : "Результат отправлен в сеть";
+      ? `Итоги аккаунта уже в сети · монеты: ${coins}`
+      : `Итоги аккаунта обновлены в сети · монеты: ${coins}`;
 
-    const top = await this.leaderboard.top(100);
+    const top = await this.leaderboard.top(100, "score");
     if (!top.ok || this.state !== "gameover") return;
-    const rank = this.findRank(top.scores, name, stats.score);
+    const rank = rankOf(top.scores, name);
     if (rank) {
-      text.textContent = res.skipped
-        ? `Лучший результат уже в сети · ваше место #${rank}`
-        : `Онлайн-рекорд: #${rank} среди всех игроков`;
+      text.textContent = `Онлайн: #${rank} по очкам · монеты аккаунта: ${coins}`;
     }
-  }
-
-  findRank(scores, name, score) {
-    const key = name.toLowerCase();
-    const index = scores.findIndex(
-      (entry) => entry.name.toLowerCase() === key && entry.score >= score
-    );
-    return index >= 0 ? index + 1 : 0;
   }
 
   openChangelog() {
@@ -606,6 +655,178 @@ export class App {
     };
     if (this.state === "menu") show();
     else this.transition(show);
+  }
+
+  /* ================================================================ */
+  /*  Магазин скинов                                                   */
+  /* ================================================================ */
+
+  openShop() {
+    if (!getName()) {
+      this.openNameModal(true, () => this.openShop());
+      return;
+    }
+    const show = () => {
+      this.active = this.menu;
+      this.state = "shop";
+      this.showScreens(["shop"]);
+      this.applySkins();
+      this.renderShop();
+      this.syncProfileUI();
+    };
+    if (this.state === "menu") show();
+    else this.transition(show);
+  }
+
+  /** Перекрашивает раннера в меню и в забеге в выбранный скин. */
+  applySkins() {
+    const id = this.profile.get("skin");
+    if (this.menu?.runner) applySkin(this.menu.runner, id);
+    if (this.game?.runner) applySkin(this.game.runner, id);
+  }
+
+  buySkin(id) {
+    const skin = findSkin(id);
+    if (!skin || this.profile.owns(skin.id)) return;
+    const result = this.profile.buy(skin.id, skin.price);
+    if (!result.ok) {
+      if (result.reason === "funds") {
+        this.toast(`Не хватает ${formatNumber(result.missing)} монет`);
+      }
+      return;
+    }
+    this.applySkins();
+    this.audio.sfx("record");
+    this.toast(`Скин «${skin.name}» куплен и надет`);
+    this.renderShop();
+    this.syncProfileUI();
+  }
+
+  selectSkin(id) {
+    const skin = findSkin(id);
+    if (!skin || !this.profile.owns(skin.id)) return;
+    if (!this.profile.select(skin.id).ok) return;
+    this.applySkins();
+    this.toast(`Скин: ${skin.name}`);
+    this.renderShop();
+  }
+
+  renderShop() {
+    const grid = this.dom.shopGrid;
+    if (!grid) return;
+    grid.textContent = "";
+
+    const bank = this.profile.get("bank");
+    const fragment = document.createDocumentFragment();
+
+    for (const skin of SKINS) {
+      const owned = this.profile.owns(skin.id);
+      const active = this.profile.get("skin") === skin.id;
+
+      const card = document.createElement("article");
+      card.className = "skin-card";
+      if (active) card.classList.add("active");
+      if (owned) card.classList.add("owned");
+
+      const swatch = document.createElement("div");
+      swatch.className = "skin-swatch";
+      swatch.style.setProperty("--skin-a", skin.swatch[0]);
+      swatch.style.setProperty("--skin-b", skin.swatch[1]);
+      swatch.style.setProperty("--skin-c", skin.swatch[2]);
+      skin.swatch.forEach((color) => {
+        const dot = document.createElement("i");
+        dot.style.background = color;
+        dot.style.boxShadow = `0 0 14px ${color}`;
+        swatch.append(dot);
+      });
+
+      const body = document.createElement("div");
+      body.className = "skin-body";
+      const name = document.createElement("b");
+      name.textContent = skin.name;
+      const desc = document.createElement("span");
+      desc.textContent = skin.desc;
+      body.append(name, desc);
+
+      const action = document.createElement("button");
+      action.type = "button";
+      action.className = "btn btn-sm";
+
+      if (active) {
+        action.classList.add("btn-ghost");
+        action.textContent = "Надет";
+        action.disabled = true;
+      } else if (owned) {
+        action.classList.add("btn-primary");
+        action.dataset.action = "select-skin";
+        action.dataset.skin = skin.id;
+        action.textContent = "Надеть";
+      } else if (skin.price <= 0) {
+        action.classList.add("btn-primary");
+        action.dataset.action = "select-skin";
+        action.dataset.skin = skin.id;
+        action.textContent = "Надеть";
+      } else {
+        const affordable = bank >= skin.price;
+        action.classList.add(affordable ? "btn-primary" : "btn-ghost");
+        action.dataset.action = "buy-skin";
+        action.dataset.skin = skin.id;
+        action.textContent = affordable
+          ? `Купить · ${formatNumber(skin.price)}`
+          : `Нужно ${formatNumber(skin.price)}`;
+        action.disabled = !affordable;
+      }
+
+      const price = document.createElement("span");
+      price.className = "skin-price";
+      price.textContent = owned ? "куплено" : skin.price > 0 ? `${formatNumber(skin.price)} монет` : "бесплатно";
+
+      const foot = document.createElement("div");
+      foot.className = "skin-foot";
+      foot.append(price, action);
+
+      card.append(swatch, body, foot);
+      fragment.append(card);
+    }
+
+    grid.append(fragment);
+  }
+
+  /** Монеты аккаунта видны в меню, магазине и на экране рекордов. */
+  syncProfileUI() {
+    const bank = formatNumber(this.profile.get("bank"));
+    const total = formatNumber(this.profile.get("coins"));
+    this.dom.coinBadges?.forEach((el) => (el.textContent = bank));
+    this.dom.coinTotals?.forEach((el) => (el.textContent = total));
+
+    if (this.dom.shopBank) this.dom.shopBank.textContent = bank;
+    if (this.dom.shopTotal) this.dom.shopTotal.textContent = total;
+    if (this.dom.shopSpent) this.dom.shopSpent.textContent = formatNumber(this.profile.get("spent"));
+
+    if (this.dom.meCoins) this.dom.meCoins.textContent = total;
+    if (this.dom.meDistance) this.dom.meDistance.textContent = `${formatNumber(this.profile.get("distance"))} м`;
+    if (this.dom.meChips) this.dom.meChips.textContent = formatNumber(this.profile.get("chips"));
+  }
+
+  /* ================================================================ */
+  /*  Сортировка таблицы                                               */
+  /* ================================================================ */
+
+  setRecordsSort(field) {
+    if (!SORTS.some((s) => s.id === field)) return;
+    this.sortField = field;
+    this.settings.set("recordsSort", field);
+    this.syncRecordsSortUI();
+    this.loadRecords();
+  }
+
+  syncRecordsSortUI() {
+    this.dom.recordsSortButtons?.forEach((button) => {
+      button.classList.toggle("active", button.dataset.sort === this.sortField);
+    });
+    document.querySelectorAll(".records-head [data-column]").forEach((el) => {
+      el.classList.toggle("active", el.dataset.column === this.sortField);
+    });
   }
 
   openRecords() {
@@ -619,6 +840,8 @@ export class App {
       this.showScreens(["records"]);
       this.updateBestUI();
       this.syncPlayerName();
+      this.syncProfileUI();
+      this.syncRecordsSortUI();
       this.loadRecords();
     };
     if (this.state === "menu") show();
@@ -627,18 +850,33 @@ export class App {
 
   async loadRecords() {
     const token = ++this.recordsToken;
+    const field = this.sortField;
     this.setRecordsStatus("Синхронизация…", "loading");
     this.dom.recordsList.textContent = "";
 
-    const res = await this.leaderboard.top(20);
+    // 100 строк: их хватает и на показ топ-20, и на поиск места игрока
+    const res = await this.leaderboard.top(100, field);
     if (token !== this.recordsToken || this.state !== "records") return;
 
     const scores = (res.scores || []).slice(0, 20);
-    const me = (getName() || "").toLowerCase();
+    const all = res.scores || [];
+    const name = getName() || "";
+    const me = name.toLowerCase();
+    const myRank = name ? rankOf(all, name) : 0;
+
+    if (this.dom.meRank) {
+      this.dom.meRank.textContent = myRank
+        ? `#${myRank}`
+        : res.ok
+          ? "вне топ-100"
+          : "—";
+    }
 
     if (res.ok) {
       this.setRecordsStatus(
-        scores.length ? "Сеть · обновлено только что" : "Сеть · пока пусто — стань первым",
+        scores.length
+          ? `Сеть · сортировка: ${sortLabel(field)} · обновлено только что`
+          : "Сеть · пока пусто — стань первым",
         "ok"
       );
     } else if (res.reason === "off") {
@@ -671,6 +909,15 @@ export class App {
       return;
     }
 
+    const cell = (value, key, unit = "") => {
+      const span = document.createElement("span");
+      span.className = "records-cell";
+      span.dataset.column = key;
+      if (key === field) span.classList.add("active");
+      span.textContent = unit ? `${formatNumber(value)} ${unit}` : formatNumber(value);
+      return span;
+    };
+
     const fragment = document.createDocumentFragment();
     scores.forEach((entry, index) => {
       const row = document.createElement("div");
@@ -686,15 +933,16 @@ export class App {
       player.className = "records-player";
       const playerName = document.createElement("b");
       playerName.textContent = entry.name;
-      const details = document.createElement("i");
-      details.textContent = `${formatNumber(entry.distance)} м · ${formatNumber(entry.coins)} чипов`;
-      player.append(playerName, details);
+      player.append(playerName);
 
-      const score = document.createElement("span");
-      score.className = "records-score";
-      score.textContent = formatNumber(entry.score);
-
-      row.append(rank, player, score);
+      row.append(
+        rank,
+        player,
+        cell(entry.score, "score"),
+        cell(entry.distance, "distance", "м"),
+        cell(entry.coins, "coins"),
+        cell(entry.chips, "chips")
+      );
       fragment.append(row);
     });
 
@@ -1025,6 +1273,7 @@ export class App {
       case "menu":
       case "settings":
       case "records":
+      case "shop":
       case "changelog":
         this.menu.update(dt);
         break;

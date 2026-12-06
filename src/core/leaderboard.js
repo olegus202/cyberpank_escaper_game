@@ -76,35 +76,100 @@ function normalizeEntry(raw) {
   const name = sanitizeName(raw.name);
   const score = clampInt(raw.score, 0, 9999999);
   if (!name || score <= 0) return null;
+  // старые строки хранили в `coins` чипы одного забега; для них чипы = coins
+  const legacyRunChips = clampInt(raw.coins, 0, 999999);
   return {
+    player: playerKey(name),
     name,
     score,
     distance: clampInt(raw.distance, 0, 999999),
-    coins: clampInt(raw.coins, 0, 999999),
+    // монеты — накопленное в аккаунте, чипы — лучший результат за забег
+    coins: clampInt(raw.coins ?? legacyRunChips, 0, 99999999),
+    chips: clampInt(raw.chips ?? legacyRunChips, 0, 999999),
     ts: Number(raw.ts) || 0,
   };
 }
 
-function compareScores(a, b) {
-  if (b.score !== a.score) return b.score - a.score;
-  if (b.distance !== a.distance) return b.distance - a.distance;
-  return b.ts - a.ts;
+/** Поля, по которым можно сортировать таблицу. */
+export const SORTS = [
+  { id: "score", label: "Очки", unit: "" },
+  { id: "distance", label: "Дистанция", unit: "м" },
+  { id: "coins", label: "Монеты", unit: "" },
+  { id: "chips", label: "Чипы", unit: "" },
+];
+
+export function sortLabel(field) {
+  return (SORTS.find((s) => s.id === field) || SORTS[0]).label;
+}
+
+/** Сортировка уходит в URL запроса — допускаем только свои же id. */
+function safeField(field) {
+  return SORTS.some((s) => s.id === field) ? field : "score";
+}
+
+function compareBy(field) {
+  return (a, b) => {
+    if (b[field] !== a[field]) return b[field] - a[field];
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.distance !== a.distance) return b.distance - a.distance;
+    return b.ts - a.ts;
+  };
+}
+
+const compareScores = compareBy("score");
+
+/**
+ * Строка игрока — это его итоги, а не один забег. Поэтому при встрече
+ * двух строк одного позывного поля не выбираются «по mejores», а складываются
+ * максимумы: так старые дубли (где `coins` был чипами забега) превращаются
+ * в корректный профиль.
+ */
+function mergeEntries(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  const newer = (a.ts || 0) >= (b.ts || 0) ? a : b;
+  return {
+    player: newer.player || playerKey(newer.name),
+    name: newer.name,
+    score: Math.max(a.score, b.score),
+    distance: Math.max(a.distance, b.distance),
+    coins: Math.max(a.coins, b.coins),
+    chips: Math.max(a.chips, b.chips),
+    ts: Math.max(a.ts || 0, b.ts || 0),
+  };
+}
+
+function sameNumbers(a, b) {
+  return (
+    !!a &&
+    !!b &&
+    a.score === b.score &&
+    a.distance === b.distance &&
+    a.coins === b.coins &&
+    a.chips === b.chips
+  );
 }
 
 /**
- * Оставляет по одной строке на игрока — с лучшим результатом.
+ * Оставляет по одной строке на игрока, сливая дубли в максимумы.
  * Нужно и для новых записей, и для старых строк, добавленных до того,
  * как ключом стал позывной.
  */
-function dedupeByPlayer(list) {
+function dedupeByPlayer(list, field = "score") {
   const best = new Map();
   for (const entry of list) {
     const key = playerKey(entry.name);
     if (!key) continue;
-    const prev = best.get(key);
-    if (!prev || compareScores(entry, prev) < 0) best.set(key, entry);
+    best.set(key, mergeEntries(best.get(key), entry));
   }
-  return [...best.values()].sort(compareScores);
+  return [...best.values()].sort(compareBy(field));
+}
+
+/** Место игрока в уже отсортированном списке (1-based) или 0. */
+export function rankOf(scores, name) {
+  const key = playerKey(name);
+  const index = scores.findIndex((e) => (e.player || playerKey(e.name)) === key);
+  return index < 0 ? 0 : index + 1;
 }
 
 class HttpError extends Error {
@@ -183,17 +248,18 @@ class FirebaseBackend {
     return normalizeEntry(data);
   }
 
-  async top(limit) {
-    const order = encodeURIComponent('"score"');
+  async top(limit, field = "score") {
+    const key = safeField(field);
+    const order = encodeURIComponent(`"${key}"`);
     try {
       const data = await fetchJSON(`${this.url}/scores.json?orderBy=${order}&limitToLast=${limit}`);
-      return objectToList(data).sort(compareScores).slice(0, limit);
+      return objectToList(data).sort(compareBy(key)).slice(0, limit);
     } catch (error) {
       // Правило ".indexOn" может быть не настроено — тогда просто
       // забираем всё и сортируем на клиенте.
       if (error.status !== 400) throw error;
       const data = await fetchJSON(`${this.url}/scores.json`);
-      return objectToList(data).sort(compareScores).slice(0, limit);
+      return objectToList(data).sort(compareBy(key)).slice(0, limit);
     }
   }
 
@@ -218,15 +284,16 @@ class SupabaseBackend {
 
   async best(name) {
     const key = encodeURIComponent(playerKey(name));
-    const query = `select=player,name,score,distance,coins&player=eq.${key}&limit=1`;
+    const query = `select=player,name,score,distance,coins,chips,ts&player=eq.${key}&limit=1`;
     const data = await fetchJSON(`${this.url}/rest/v1/scores?${query}`, { headers: this.headers });
     return Array.isArray(data) ? normalizeEntry(data[0]) : null;
   }
 
-  async top(limit) {
-    const query = `select=name,score,distance,coins&order=score.desc,distance.desc&limit=${limit}`;
+  async top(limit, field = "score") {
+    const key = safeField(field);
+    const query = `select=player,name,score,distance,coins,chips&order=${key}.desc,score.desc&limit=${limit}`;
     const data = await fetchJSON(`${this.url}/rest/v1/scores?${query}`, { headers: this.headers });
-    return objectToList(data).sort(compareScores).slice(0, limit);
+    return objectToList(data).sort(compareBy(key)).slice(0, limit);
   }
 
   async submit(entry) {
@@ -239,6 +306,7 @@ class SupabaseBackend {
         score: entry.score,
         distance: entry.distance,
         coins: entry.coins,
+        chips: entry.chips,
       }),
     });
   }
@@ -288,12 +356,12 @@ export class Leaderboard {
     return this.backend ? hostOf(this.backend.url) : "";
   }
 
-  readLocal() {
+  readLocal(field = "score") {
     try {
       const raw = localStorage.getItem(LOCAL_KEY);
       const parsed = raw ? JSON.parse(raw) : [];
       if (!Array.isArray(parsed)) return [];
-      return dedupeByPlayer(parsed.map(normalizeEntry).filter(Boolean));
+      return dedupeByPlayer(parsed.map(normalizeEntry).filter(Boolean), field);
     } catch {
       return [];
     }
@@ -303,8 +371,9 @@ export class Leaderboard {
     const list = this.readLocal();
     const key = playerKey(entry.name);
     const idx = list.findIndex((e) => playerKey(e.name) === key);
+    // своя строка — это сумма: новый забег может улучшить любое из полей
     if (idx < 0) list.push(entry);
-    else if (list[idx].score < entry.score) list[idx] = entry;
+    else list[idx] = mergeEntries(list[idx], entry);
     const trimmed = list.sort(compareScores).slice(0, MAX_LOCAL);
     try {
       localStorage.setItem(LOCAL_KEY, JSON.stringify(trimmed));
@@ -318,15 +387,16 @@ export class Leaderboard {
    * Возвращает { ok, reason, scores }.
    * При любой ошибке отдаёт локальный список, чтобы экран не пустовал.
    */
-  async top(limit = 20) {
-    const local = this.readLocal().slice(0, limit);
+  async top(limit = 20, field = "score") {
+    const key = safeField(field);
+    const local = this.readLocal(key).slice(0, limit);
     if (!this.backend) return { ok: false, reason: "off", scores: local };
 
     try {
       // Берём с запасом: в старых базах у одного игрока могло быть
       // несколько строк — после склейки по позывному их станет меньше.
-      const rows = await this.backend.top(Math.min(limit * 3, 200));
-      const scores = dedupeByPlayer(rows).slice(0, limit);
+      const rows = await this.backend.top(Math.min(limit * 3, 200), key);
+      const scores = dedupeByPlayer(rows, key).slice(0, limit);
       return { ok: true, scores };
     } catch (error) {
       const offline = typeof navigator !== "undefined" && navigator.onLine === false;
@@ -341,15 +411,17 @@ export class Leaderboard {
   }
 
   /**
-   * Один игрок = одна строка. Свою строку перезаписываем только новым
-   * рекордом: результат хуже или равный уже сохранённому не отправляем.
+   * Один игрок = одна строка. В сеть уходят итоги аккаунта (лучший счёт,
+   * лучшая дистанция, накопленные монеты, рекорд по чипам), а не один
+   * забег: локальные достижения «догоняются» при первой же удачной
+   * отправке. Свою строку можно только улучшить по любому из полей.
    */
-  async submit({ name, score, distance, coins }) {
-    const clean = normalizeEntry({ name, score, distance, coins, ts: Date.now() });
+  async submit({ name, score, distance, coins, chips }) {
+    const clean = normalizeEntry({ name, score, distance, coins, chips, ts: Date.now() });
     if (!clean) return { ok: false, reason: "invalid" };
 
     this.addLocal(clean);
-    if (!this.backend) return { ok: false, reason: "off" };
+    if (!this.backend) return { ok: false, reason: "off", row: clean };
 
     let current = null;
     try {
@@ -357,13 +429,15 @@ export class Leaderboard {
     } catch {
       current = null; // не удалось прочитать свою строку — попробуем записать
     }
-    if (current && current.score >= clean.score) {
-      return { ok: true, skipped: true, best: current };
+
+    const merged = mergeEntries(current, clean);
+    if (current && sameNumbers(current, merged)) {
+      return { ok: true, skipped: true, row: merged };
     }
 
     try {
-      await this.backend.submit(clean);
-      return { ok: true };
+      await this.backend.submit(merged);
+      return { ok: true, row: merged };
     } catch (error) {
       const offline = typeof navigator !== "undefined" && navigator.onLine === false;
       return {
@@ -371,6 +445,7 @@ export class Leaderboard {
         reason: offline ? "offline" : "error",
         detail: offline ? "браузер сообщает об отсутствии сети" : describeError(error),
         error,
+        row: merged,
       };
     }
   }

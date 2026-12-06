@@ -34,15 +34,22 @@
             <button class="btn" data-action="records" type="button">
               <span class="btn-index">02</span><span>Рекорды</span>
             </button>
+            <button class="btn" data-action="shop" type="button">
+              <span class="btn-index">03</span><span>Магазин</span>
+            </button>
             <button class="btn" data-action="settings" type="button">
-              <span class="btn-index">03</span><span>Настройки</span>
+              <span class="btn-index">04</span><span>Настройки</span>
             </button>
             <button class="btn" data-action="changelog" type="button">
-              <span class="btn-index">04</span><span>Обновления</span>
+              <span class="btn-index">05</span><span>Обновления</span>
             </button>
             <div class="best">
               <span class="best-label">Личный рекорд</span>
               <span class="best-value" data-best>0</span>
+            </div>
+            <div class="best best-coins">
+              <span class="best-label">Монеты</span>
+              <span class="best-value" data-coins-bank>0</span>
             </div>
             <button class="player-chip" data-action="rename" type="button">
               <span class="player-chip-label">Позывной</span>
@@ -147,17 +154,93 @@
             <b data-player-name>—</b>
           </div>
           <button class="btn btn-ghost btn-xs" data-action="rename" type="button">Сменить имя</button>
-          <div class="records-me-best">
-            <span class="records-me-label">Личный рекорд</span>
-            <b data-best>0</b>
+          <div class="records-me-stats">
+            <div class="me-stat">
+              <span class="records-me-label">Личный рекорд</span>
+              <b data-best>0</b>
+            </div>
+            <div class="me-stat">
+              <span class="records-me-label">Дистанция</span>
+              <b id="me-distance">0 м</b>
+            </div>
+            <div class="me-stat">
+              <span class="records-me-label">Монеты аккаунта</span>
+              <b id="me-coins" data-coins-total>0</b>
+            </div>
+            <div class="me-stat">
+              <span class="records-me-label">Чипы за забег</span>
+              <b id="me-chips">0</b>
+            </div>
+            <div class="me-stat me-stat-rank">
+              <span class="records-me-label">Место в сети</span>
+              <b id="me-rank">—</b>
+            </div>
           </div>
         </div>
 
+        <div class="records-sort" role="group" aria-label="Сортировка таблицы">
+          <span class="records-sort-label">Сортировать</span>
+          <button class="btn btn-ghost btn-xs" type="button" data-action="sort-records" data-sort="score">Очки</button>
+          <button class="btn btn-ghost btn-xs" type="button" data-action="sort-records" data-sort="distance">Дистанция</button>
+          <button class="btn btn-ghost btn-xs" type="button" data-action="sort-records" data-sort="coins">Монеты</button>
+          <button class="btn btn-ghost btn-xs" type="button" data-action="sort-records" data-sort="chips">Чипы</button>
+        </div>
+
         <div class="records-status" id="records-status">СИНХРОНИЗАЦИЯ…</div>
-        <div class="records-list" id="records-list"></div>
+
+        <div class="records-table">
+          <div class="records-head" aria-hidden="true">
+            <span>#</span>
+            <span>Игрок</span>
+            <span data-column="score">Очки</span>
+            <span data-column="distance">Дист</span>
+            <span data-column="coins">Монеты</span>
+            <span data-column="chips">Чипы</span>
+          </div>
+          <div class="records-list" id="records-list"></div>
+        </div>
 
         <footer class="panel-foot">
           <button class="btn btn-ghost btn-sm" data-action="refresh-records" type="button">Обновить</button>
+          <button class="btn btn-primary btn-sm" data-action="back-menu" type="button">Назад</button>
+        </footer>
+      </div>
+    </section>
+
+    <!-- ================= МАГАЗИН ================= -->
+    <section class="screen" id="screen-shop" aria-label="Магазин скинов">
+      <div class="panel shop-panel">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker">WARDROBE // SKIN MARKET</span>
+            <h2>Магазин скинов</h2>
+          </div>
+          <div class="panel-mark">◈</div>
+        </header>
+
+        <div class="shop-balance">
+          <div class="shop-balance-main">
+            <span class="shop-balance-label">Баланс</span>
+            <b id="shop-bank" data-coins-bank>0</b>
+            <span class="shop-balance-unit">монет</span>
+          </div>
+          <div class="shop-balance-side">
+            <span class="records-me-label">Накоплено всего</span>
+            <b id="shop-total" data-coins-total>0</b>
+          </div>
+          <div class="shop-balance-side">
+            <span class="records-me-label">Потрачено</span>
+            <b id="shop-spent">0</b>
+          </div>
+          <p class="shop-note">
+            Монеты копятся в аккаунте с каждым забегом и не убывают от покупок
+            в таблице рекордов: там видно накопленное, а не остаток.
+          </p>
+        </div>
+
+        <div class="shop-grid" id="shop-grid"></div>
+
+        <footer class="panel-foot">
           <button class="btn btn-primary btn-sm" data-action="back-menu" type="button">Назад</button>
         </footer>
       </div>
@@ -348,6 +431,7 @@
         <div class="panel-actions">
           <button class="btn btn-primary" data-action="restart" type="button">Ещё раз</button>
           <button class="btn" data-action="records" type="button">Рекорды</button>
+          <button class="btn" data-action="shop" type="button">Магазин</button>
           <button class="btn btn-ghost" data-action="to-menu" type="button">В меню</button>
         </div>
       </div>
