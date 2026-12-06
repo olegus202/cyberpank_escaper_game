@@ -103,6 +103,7 @@ export class World {
     this.robocopsEnabled = false;
     this.nextRobocopZone = Infinity;
     this.sewerMode = false;
+    this.shieldGapScale = 1;
     this.barrierHistory = [[], [], []];
 
     this.initMaterials();
@@ -377,6 +378,15 @@ export class World {
       sewerCeiling: metal(0x10141b, 0.88),
       sewerPipe: metal(0x1f2732, 0.62),
       sewerCrate: metal(0x20262e, 0.72),
+      // substitutes used when street props travel into the tunnel: the geometry
+      // and every hitbox stay untouched, only the look changes
+      sewerNeon: emissive(0x2f6d66, 0.5, 0x081416),
+      sewerVent: new THREE.MeshBasicMaterial({
+        color: 0x0e2c31,
+        transparent: true,
+        opacity: 0.55,
+        toneMapped: false,
+      }),
       sewerStripe: new THREE.MeshStandardMaterial({
         color: 0x3a2a12,
         map: hazard,
@@ -576,25 +586,32 @@ export class World {
       g.add(thin);
     });
 
-    // concrete ribs along the tunnel
+    // concrete ribs along the tunnel. They travel with the road on purpose:
+    // a static rib hangs in front of the runner like a motionless shadow.
+    this.sewerRibs = [];
+    this.sewerRibSpan = 12 * 22;
     for (let i = 0; i < 12; i++) {
-      const z = 18 - i * 22;
-      const rib = box(this.mats.sewerWall, 17.0, 0.28, 0.5, 0, 4.0, z);
-      rib.castShadow = false;
+      const rib = new THREE.Group();
+      rib.position.z = 18 - i * 22;
       g.add(rib);
 
+      const slab = box(this.mats.sewerWall, 17.0, 0.28, 0.5, 0, 4.0, 0);
+      slab.castShadow = false;
+      rib.add(slab);
+
       [-1, 1].forEach((side) => {
-        const strut = box(this.mats.sewerPipe, 0.16, 3.8, 0.2, side * 8.4, 2.0, z);
+        const strut = box(this.mats.sewerPipe, 0.16, 3.8, 0.2, side * 8.4, 2.0, 0);
         strut.castShadow = false;
-        g.add(strut);
+        rib.add(strut);
       });
 
       // sparse, warm maintenance lamps — no neon in the sewer
       if (i % 3 === 0) {
         const lamp = glowSprite(0xffd9a0, 1.4, 0.32);
-        lamp.position.set(rand(-3, 3), 3.85, z);
-        g.add(lamp);
+        lamp.position.set(rand(-3, 3), 3.85, 0);
+        rib.add(lamp);
       }
+      this.sewerRibs.push(rib);
     }
   }
 
@@ -629,6 +646,126 @@ export class World {
       this.dashes.setMatrixAt(i, mock.matrix);
     }
     this.dashes.instanceMatrix.needsUpdate = true;
+  }
+
+  /** The tunnel structure has to move, or it reads as a floating shadow. */
+  moveSewerProps(dz) {
+    if (!this.sewerMode || !this.sewerRibs || !this.sewerRibs.length) return;
+    for (const rib of this.sewerRibs) {
+      rib.position.z += dz;
+      if (rib.position.z > 24) rib.position.z -= this.sewerRibSpan;
+    }
+  }
+
+  /**
+   * Улица <-> коллектор: геометрия и хитбоксы препятствий не трогаются,
+   * меняются только материалы. Поэтому переход вверх/вниз ничего не
+   * «съедает» и не делает внезапно несправедливым.
+   */
+  buildLookMap() {
+    const m = this.mats;
+    const pairs = [
+      [m.hazard, m.sewerStripe],
+      [m.hazardPink, m.sewerStripe],
+      [m.amber, m.sewerStripe],
+      [m.cyan, m.sewerNeon],
+      [m.magenta, m.sewerNeon],
+      [m.red, m.sewerNeon],
+      [m.orange, m.sewerNeon],
+      // train lamps and the white edges of gates: street objects travel down
+      // with us, so their lights have to dim too
+      [m.white, m.sewerNeon],
+      [m.gateBeam, m.sewerNeon],
+      [m.energy, m.sewerVent],
+      [m.underglow, m.sewerVent],
+      [m.screen, m.sewerVent],
+      [m.boostBeam, m.sewerVent],
+      [m.boostBeamSoft, m.sewerVent],
+      [m.shieldBeam, m.sewerVent],
+      [m.shieldBeamSoft, m.sewerVent],
+      [m.magnetBeam, m.sewerVent],
+      [m.magnetBeamSoft, m.sewerVent],
+      [m.doubleBeam, m.sewerVent],
+      [m.doubleBeamSoft, m.sewerVent],
+    ];
+    // street signage has nothing to do underground: it is hidden, not tinted
+    this.signMats = new Set([m.wideSign, m.targetSign]);
+    this.lookMap = new Map(pairs);
+  }
+
+  applyModeLook(sewer) {
+    if (!this.lookMap) this.buildLookMap();
+    const groups = [];
+    for (const o of this.obstacles) groups.push(o.group);
+    for (const u of this.pickups) groups.push(u.group);
+
+    for (const root of groups) {
+      root.traverse((mesh) => {
+        if (!mesh.isMesh) return;
+        if (sewer) {
+          if (this.signMats.has(mesh.material)) {
+            mesh.visible = false;
+            mesh.userData.hiddenInSewer = true;
+            return;
+          }
+          const to = this.lookMap.get(mesh.material);
+          if (to) {
+            mesh.userData.streetMat = mesh.material;
+            mesh.material = to;
+          }
+        } else {
+          if (mesh.userData.hiddenInSewer) {
+            mesh.visible = true;
+            mesh.userData.hiddenInSewer = false;
+          }
+          if (mesh.userData.streetMat) {
+            mesh.material = mesh.userData.streetMat;
+            mesh.userData.streetMat = undefined;
+          }
+        }
+      });
+    }
+  }
+
+  /**
+   * Сущности уличных фаз полиции под землёй невозможны: погоня уже
+   * отстала, а их хитбоксы торчали бы в тоннеле как пустые тени.
+   */
+  dropPolicePhaseEntities() {
+    const phase = new Set(["target", "targetArch", "robocop"]);
+    for (let i = this.obstacles.length - 1; i >= 0; i--) {
+      if (!phase.has(this.obstacles[i].type)) continue;
+      this.group.remove(this.obstacles[i].group);
+      this.obstacles.splice(i, 1);
+    }
+    for (const l of this.lasers) {
+      this.group.remove(l.group);
+      if (l.glow) l.glow.material.dispose();
+    }
+    this.lasers.length = 0;
+    // бусты в коллекторе не спавнятся — луч, долетевший с улицей, тоже убираем
+    for (let i = this.pickups.length - 1; i >= 0; i--) {
+      if (this.pickups[i].kind !== "boost") continue;
+      this.group.remove(this.pickups[i].group);
+      this.pickups.splice(i, 1);
+    }
+  }
+
+  /**
+   * Затопленную канаву нельзя показать на улице: там пол не прорезан
+   * шейдером. Превращаем её в обычный барьер с тем же положением —
+   * прыжок был нужен и раньше, так что ничего внезапного не появляется.
+   */
+  convertDitchesToStreet() {
+    for (let i = 0; i < this.obstacles.length; i++) {
+      const o = this.obstacles[i];
+      if (o.type !== "ditch") continue;
+      const fresh = this.createObstacle("barrier", o.lane, o.z);
+      this.group.remove(o.group);
+      fresh.group.position.set(o.x, 0, o.z);
+      this.group.add(fresh.group);
+      this.obstacles[i] = fresh;
+    }
   }
 
   /* ================================================================ */
@@ -676,7 +813,9 @@ export class World {
   }
 
   gapFor(speed) {
-    return clamp(20 + speed * 0.75, 30, 54);
+    const base = clamp(20 + speed * 0.75, 30, 54);
+    // the tunnel is a corridor: rows sit closer together than on the street
+    return this.sewerMode ? base - 10 : base;
   }
 
   /* ---------------------------------------------------------------- */
@@ -703,28 +842,19 @@ export class World {
     this.sewerGroup.visible = enabled;
     this.dashes.visible = !enabled;
 
+    // nothing is despawned on the way in or out: the props keep their place
+    // and hitboxes, they only get relabelled visually
     if (enabled) {
-      // drop the street leftovers: no trains, gates or boost beams underground
-      for (const o of this.obstacles) this.group.remove(o.group);
-      for (const u of this.pickups) this.group.remove(u.group);
-      this.obstacles.length = 0;
-      this.pickups.length = 0;
-      this.barrierHistory = [[], [], []];
-      this.nextSpawn = this.distance + rand(24, 48);
+      this.dropPolicePhaseEntities();
       // Compile the cut-out shaders fresh the first time the tunnel is shown,
       // so the ditch holes and ceiling hatch are present immediately.
       this.sewerFloorUniforms = null;
       this.sewerFloor.material.needsUpdate = true;
       this.sewerCeiling.material.needsUpdate = true;
     } else {
-      // and drop the sewer leftovers before returning to the street
-      for (const o of this.obstacles) this.group.remove(o.group);
-      for (const u of this.pickups) this.group.remove(u.group);
-      this.obstacles.length = 0;
-      this.pickups.length = 0;
-      this.barrierHistory = [[], [], []];
-      this.nextSpawn = this.distance + rand(24, 48);
+      this.convertDitchesToStreet();
     }
+    this.applyModeLook(enabled);
 
     // the tunnel is much closer and darker than the open street
     if (this.scene.fog) {
@@ -757,6 +887,7 @@ export class World {
 
     this.city.update(dt, speed);
     this.updateDashes(dz);
+    this.moveSewerProps(dz);
 
     this.roadTex.offset.y -= dz / 9.2;
 
@@ -1886,7 +2017,7 @@ export class World {
       kind === "boost"
         ? rand(600, 900)
         : kind === "shield"
-          ? rand(450, 650)
+          ? rand(450, 650) * (this.shieldGapScale || 1)
           : kind === "magnet"
             ? rand(520, 820)
             : rand(560, 860);

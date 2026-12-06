@@ -48,6 +48,10 @@
               <span class="best-value" data-best>0</span>
             </div>
             <div class="best best-coins">
+              <span class="best-label">Всего очков</span>
+              <span class="best-value" data-points-total>0</span>
+            </div>
+            <div class="best best-coins">
               <span class="best-label">Монеты</span>
               <span class="best-value" data-coins-bank>0</span>
             </div>
@@ -156,7 +160,11 @@
           <button class="btn btn-ghost btn-xs" data-action="rename" type="button">Сменить имя</button>
           <div class="records-me-stats">
             <div class="me-stat">
-              <span class="records-me-label">Личный рекорд</span>
+              <span class="records-me-label">Очки всего</span>
+              <b id="me-points" data-points-total>0</b>
+            </div>
+            <div class="me-stat">
+              <span class="records-me-label">Рекорд за забег</span>
               <b data-best>0</b>
             </div>
             <div class="me-stat">
@@ -164,11 +172,11 @@
               <b id="me-distance">0 м</b>
             </div>
             <div class="me-stat">
-              <span class="records-me-label">Монеты аккаунта</span>
+              <span class="records-me-label">Монеты</span>
               <b id="me-coins" data-coins-total>0</b>
             </div>
             <div class="me-stat">
-              <span class="records-me-label">Чипы за забег</span>
+              <span class="records-me-label">Чипы</span>
               <b id="me-chips">0</b>
             </div>
             <div class="me-stat me-stat-rank">
@@ -181,6 +189,7 @@
         <div class="records-sort" role="group" aria-label="Сортировка таблицы">
           <span class="records-sort-label">Сортировать</span>
           <button class="btn btn-ghost btn-xs" type="button" data-action="sort-records" data-sort="score">Очки</button>
+          <button class="btn btn-ghost btn-xs" type="button" data-action="sort-records" data-sort="record">Рекорд</button>
           <button class="btn btn-ghost btn-xs" type="button" data-action="sort-records" data-sort="distance">Дистанция</button>
           <button class="btn btn-ghost btn-xs" type="button" data-action="sort-records" data-sort="coins">Монеты</button>
           <button class="btn btn-ghost btn-xs" type="button" data-action="sort-records" data-sort="chips">Чипы</button>
@@ -193,6 +202,7 @@
             <span>#</span>
             <span>Игрок</span>
             <span data-column="score">Очки</span>
+            <span data-column="record">Рекорд</span>
             <span data-column="distance">Дист</span>
             <span data-column="coins">Монеты</span>
             <span data-column="chips">Чипы</span>

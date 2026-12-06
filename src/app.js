@@ -34,6 +34,9 @@ export class App {
     this.audio = new AudioEngine(this.settings);
     this.leaderboard = new Leaderboard();
     this.profile = new Profile(SKIN_IDS);
+    // прошлые заслуги: локальный рекорд становится частью профиля,
+    // иначе первая же отправка «забыла» бы всё, что было сыграно раньше
+    this.profile.adoptLegacyRecord(this.settings.getBest());
     this.sortField = SORTS.some((s) => s.id === this.settings.get("recordsSort"))
       ? this.settings.get("recordsSort")
       : "score";
@@ -142,6 +145,7 @@ export class App {
       recordsSortButtons: Array.from(
         document.querySelectorAll('[data-action="sort-records"]')
       ),
+      mePoints: document.getElementById("me-points"),
       meDistance: document.getElementById("me-distance"),
       meCoins: document.getElementById("me-coins"),
       meChips: document.getElementById("me-chips"),
@@ -152,6 +156,7 @@ export class App {
       shopSpent: document.getElementById("shop-spent"),
       coinBadges: Array.from(document.querySelectorAll("[data-coins-bank]")),
       coinTotals: Array.from(document.querySelectorAll("[data-coins-total]")),
+      pointsTotals: Array.from(document.querySelectorAll("[data-points-total]")),
       nameModal: document.getElementById("name-modal"),
       nameInput: document.getElementById("name-input"),
       nameCount: document.getElementById("name-count"),
@@ -402,6 +407,18 @@ export class App {
     }, 300);
   }
 
+  /**
+   * Игрок должен понимать, почему полиция пришла раньше или буст держится
+   * дольше: особенность скина объявляется в начале забега.
+   */
+  showSkinPerk() {
+    const skin = findSkin(this.profile.get("skin"));
+    if (!skin || !Object.keys(skin.fx || {}).length) return;
+    window.setTimeout(() => {
+      if (this.state === "playing") this.toast(`Скин «${skin.name}»: ${skin.perk}`);
+    }, 2600);
+  }
+
   startGame() {
     if (this.transitioning) return;
     if (!getName()) {
@@ -417,6 +434,7 @@ export class App {
       this.showScreens(["hud"]);
       this.resetHudCache();
       this.showHint();
+      this.showSkinPerk();
       this.audio.setDucked(false);
       this.audio.sfx("start");
     });
@@ -431,6 +449,7 @@ export class App {
         this.showScreens(["hud"]);
         this.resetHudCache();
         this.showHint();
+        this.showSkinPerk();
         this.audio.setDucked(false);
         this.audio.sfx("start");
       });
@@ -579,6 +598,7 @@ export class App {
     // монеты забега падают в аккаунт: они копятся, тратятся в магазине
     // и именно они уходят в колонку «Монеты» онлайн-таблицы
     this.profile.addRun({
+      score: stats.score,
       coins: stats.coins,
       distance: stats.distance,
       chips: stats.coins,
@@ -611,7 +631,7 @@ export class App {
     const name = getName() || "Игрок";
     const res = await this.leaderboard.submit({
       name,
-      ...this.profile.snapshot(this.settings.getBest()),
+      ...this.profile.snapshot(),
     });
 
     if (!enabled) {
@@ -746,7 +766,10 @@ export class App {
       name.textContent = skin.name;
       const desc = document.createElement("span");
       desc.textContent = skin.desc;
-      body.append(name, desc);
+      const perk = document.createElement("span");
+      perk.className = "skin-perk";
+      perk.textContent = skin.perk;
+      body.append(name, desc, perk);
 
       const action = document.createElement("button");
       action.type = "button";
@@ -796,13 +819,16 @@ export class App {
   syncProfileUI() {
     const bank = formatNumber(this.profile.get("bank"));
     const total = formatNumber(this.profile.get("coins"));
+    const points = formatNumber(this.profile.get("points"));
     this.dom.coinBadges?.forEach((el) => (el.textContent = bank));
     this.dom.coinTotals?.forEach((el) => (el.textContent = total));
+    this.dom.pointsTotals?.forEach((el) => (el.textContent = points));
 
     if (this.dom.shopBank) this.dom.shopBank.textContent = bank;
     if (this.dom.shopTotal) this.dom.shopTotal.textContent = total;
     if (this.dom.shopSpent) this.dom.shopSpent.textContent = formatNumber(this.profile.get("spent"));
 
+    if (this.dom.mePoints) this.dom.mePoints.textContent = points;
     if (this.dom.meCoins) this.dom.meCoins.textContent = total;
     if (this.dom.meDistance) this.dom.meDistance.textContent = `${formatNumber(this.profile.get("distance"))} м`;
     if (this.dom.meChips) this.dom.meChips.textContent = formatNumber(this.profile.get("chips"));
@@ -939,6 +965,7 @@ export class App {
         rank,
         player,
         cell(entry.score, "score"),
+        cell(entry.record, "record"),
         cell(entry.distance, "distance", "м"),
         cell(entry.coins, "coins"),
         cell(entry.chips, "chips")

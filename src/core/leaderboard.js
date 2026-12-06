@@ -74,14 +74,16 @@ function clampInt(value, min, max) {
 function normalizeEntry(raw) {
   if (!raw || typeof raw !== "object") return null;
   const name = sanitizeName(raw.name);
-  const score = clampInt(raw.score, 0, 9999999);
-  if (!name || score <= 0) return null;
+  const score = clampInt(raw.score, 0, 999999999);
+  const record = clampInt(raw.record ?? raw.score, 0, 9999999);
+  if (!name || (score <= 0 && record <= 0)) return null;
   // старые строки хранили в `coins` чипы одного забега; для них чипы = coins
   const legacyRunChips = clampInt(raw.coins, 0, 999999);
   return {
     player: playerKey(name),
     name,
     score,
+    record,
     distance: clampInt(raw.distance, 0, 999999),
     // монеты — накопленное в аккаунте, чипы — лучший результат за забег
     coins: clampInt(raw.coins ?? legacyRunChips, 0, 99999999),
@@ -93,6 +95,7 @@ function normalizeEntry(raw) {
 /** Поля, по которым можно сортировать таблицу. */
 export const SORTS = [
   { id: "score", label: "Очки", unit: "" },
+  { id: "record", label: "Рекорд", unit: "" },
   { id: "distance", label: "Дистанция", unit: "м" },
   { id: "coins", label: "Монеты", unit: "" },
   { id: "chips", label: "Чипы", unit: "" },
@@ -132,6 +135,7 @@ function mergeEntries(a, b) {
     player: newer.player || playerKey(newer.name),
     name: newer.name,
     score: Math.max(a.score, b.score),
+    record: Math.max(a.record, b.record),
     distance: Math.max(a.distance, b.distance),
     coins: Math.max(a.coins, b.coins),
     chips: Math.max(a.chips, b.chips),
@@ -144,6 +148,7 @@ function sameNumbers(a, b) {
     !!a &&
     !!b &&
     a.score === b.score &&
+    a.record === b.record &&
     a.distance === b.distance &&
     a.coins === b.coins &&
     a.chips === b.chips
@@ -284,14 +289,18 @@ class SupabaseBackend {
 
   async best(name) {
     const key = encodeURIComponent(playerKey(name));
-    const query = `select=player,name,score,distance,coins,chips,ts&player=eq.${key}&limit=1`;
+    const query = `select=player,name,score,record,distance,coins,chips,created_at&player=eq.${key}&limit=1`;
     const data = await fetchJSON(`${this.url}/rest/v1/scores?${query}`, { headers: this.headers });
-    return Array.isArray(data) ? normalizeEntry(data[0]) : null;
+    if (!Array.isArray(data) || !data.length) return null;
+    // PostgREST не отдаёт `ts` — для «кто новее» хватает created_at
+    const row = { ...data[0], ts: data[0].created_at ? Date.parse(data[0].created_at) : 0 };
+    return normalizeEntry(row);
   }
 
   async top(limit, field = "score") {
     const key = safeField(field);
-    const query = `select=player,name,score,distance,coins,chips&order=${key}.desc,score.desc&limit=${limit}`;
+    const select = "player,name,score,record,distance,coins,chips";
+    const query = `select=${select}&order=${key}.desc.nullslast,score.desc.nullslast&limit=${limit}`;
     const data = await fetchJSON(`${this.url}/rest/v1/scores?${query}`, { headers: this.headers });
     return objectToList(data).sort(compareBy(key)).slice(0, limit);
   }
@@ -304,6 +313,7 @@ class SupabaseBackend {
         player: playerKey(entry.name),
         name: entry.name,
         score: entry.score,
+        record: entry.record,
         distance: entry.distance,
         coins: entry.coins,
         chips: entry.chips,

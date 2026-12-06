@@ -8,8 +8,10 @@
 const PROFILE_KEY = "cyberpank-escaper.profile.v1";
 
 export const DEFAULT_PROFILE = {
-  coins: 0, // накоплено за всё время — колонка «Монеты» в таблице
-  bank: 0, // остаток, из которого покупают скины; покупка не роняет место в таблице
+  points: 0, // накопленные очки — «опыт» за все забеги, колонка «Очки»
+  record: 0, // лучший счёт за один забег — отдельный параметр таблицы
+  coins: 0, // накоплено за всё время — колонка «Монеты»
+  bank: 0, // остаток, из которого покупают скины; покупка не роняет место
   spent: 0,
   distance: 0, // лучшая дистанция
   chips: 0, // лучшее число чипов за один забег
@@ -36,6 +38,8 @@ export class Profile {
   constructor(skinIds = []) {
     const stored = readJSON(PROFILE_KEY, null) || {};
     this.data = { ...DEFAULT_PROFILE, ...stored };
+    this.data.points = int(this.data.points, 0, 999999999);
+    this.data.record = int(this.data.record, 0, 9999999);
     this.data.coins = int(this.data.coins);
     this.data.bank = int(this.data.bank);
     this.data.spent = int(this.data.spent);
@@ -64,11 +68,14 @@ export class Profile {
   }
 
   /**
-   * Итоги забега: монеты копятся в аккаунте, рекорды берутся лучшим
-   * значением, а не последним забегом.
+   * Итоги забега. Очки работают как опыт: они складываются. Рекорд,
+   * дистанция и чипы — это лучшие значения за один забег.
    */
-  addRun({ coins = 0, distance = 0, chips = 0 }) {
+  addRun({ score = 0, coins = 0, distance = 0, chips = 0 }) {
+    const gained = int(score, 0, 9999999);
     const earned = int(coins, 0, 999999);
+    this.data.points = int(this.data.points + gained, 0, 999999999);
+    this.data.record = Math.max(this.data.record, gained);
     this.data.coins = int(this.data.coins + earned);
     this.data.bank = int(this.data.bank + earned);
     this.data.distance = Math.max(this.data.distance, int(distance, 0, 999999));
@@ -76,6 +83,16 @@ export class Profile {
     this.data.runs += 1;
     this.save();
     return this.data;
+  }
+
+  /** Прошлые заслуги: локальный рекорд из настроек становится частью профиля. */
+  adoptLegacyRecord(best) {
+    const value = int(best, 0, 9999999);
+    if (value > this.data.record) {
+      this.data.record = value;
+      this.data.points = Math.max(this.data.points, value);
+      this.save();
+    }
   }
 
   owns(skinId) {
@@ -106,9 +123,10 @@ export class Profile {
   }
 
   /** Снимок для онлайн-таблицы: один игрок — одна строка с его итогами. */
-  snapshot(bestScore = 0) {
+  snapshot() {
     return {
-      score: int(bestScore, 0, 9999999),
+      score: this.data.points,
+      record: this.data.record,
       distance: this.data.distance,
       coins: this.data.coins,
       chips: this.data.chips,

@@ -5,6 +5,7 @@ import { Rain } from "../graphics/rain.js";
 import { buildSky } from "../graphics/sky.js";
 import { PoliceChase } from "../graphics/police.js";
 import { NukeStrike } from "../graphics/nuke.js";
+import { findSkin, applySkin } from "../graphics/skins.js";
 import { clamp, damp, rand } from "../core/utils.js";
 
 const START_SPEED = 15;
@@ -266,6 +267,7 @@ export class GameScene {
     this.targetsActive = false;
     this.robocopsActive = false;
     this.nukeT = 0;
+    this.applySkinFx();
     this.police.stop();
     this.manhole.visible = false;
     this.manholeLid.rotation.x = -Math.PI / 2;
@@ -302,6 +304,30 @@ export class GameScene {
   }
 
   /* ---------------------------------------------------------------- */
+  /**
+   * Скин — не только цвета: у каждого есть игровой бонус. Считаем его раз
+   * на забег, чтобы длительности в HUD и пороги фаз соответствовали тому,
+   * что написано в магазине.
+   */
+  applySkinFx() {
+    const id = this.app.profile?.get("skin") || "classic";
+    const skin = findSkin(id);
+    applySkin(this.runner, skin.id);
+    this.skinId = skin.id;
+    this.skinPerk = skin.perk;
+
+    const fx = skin.fx || {};
+    this.boostDuration = BOOST_DURATION * (fx.boostScale || 1);
+    this.magnetDuration = MAGNET_DURATION * (fx.powerScale || 1);
+    this.doubleDuration = DOUBLE_DURATION * (fx.powerScale || 1);
+    this.policeAt = POLICE_SCORE + (fx.policeShift || 0);
+    this.targetsAt = TARGET_SCORE + (fx.hazardShift || 0);
+    this.robocopsAt = ROBOCOP_SCORE + (fx.hazardShift || 0);
+    this.sewerLength = SEWER_LENGTH + (fx.sewerShift || 0);
+    this.world.shieldGapScale = fx.shieldGapScale || 1;
+  }
+
+  /* ---------------------------------------------------------------- */
   getStats() {
     const distance = Math.floor(this.world.distance);
     const coins = this.world.coinsCollected;
@@ -315,7 +341,7 @@ export class GameScene {
 
   /* ---------------------------------------------------------------- */
   activateBoost() {
-    this.boost = BOOST_DURATION;
+    this.boost = this.boostDuration || BOOST_DURATION;
     this.app.audio.sfx("boost");
     this.app.onBoostStarted();
   }
@@ -328,13 +354,13 @@ export class GameScene {
   }
 
   activateMagnet() {
-    this.magnet = MAGNET_DURATION;
+    this.magnet = this.magnetDuration || MAGNET_DURATION;
     this.app.audio.sfx("magnet");
     this.app.onMagnetStarted();
   }
 
   activateDouble() {
-    this.doubleCoins = DOUBLE_DURATION;
+    this.doubleCoins = this.doubleDuration || DOUBLE_DURATION;
     this.app.audio.sfx("double");
     this.app.onDoubleStarted();
   }
@@ -422,7 +448,7 @@ export class GameScene {
     this.phase = "sewerIn";
     const stats = this.getStats();
     this.sewerStartScore = stats.score;
-    this.sewerEndScore = stats.score + SEWER_LENGTH;
+    this.sewerEndScore = stats.score + (this.sewerLength || SEWER_LENGTH);
 
     // the pursuit breaks off — the drones lose the runner in the tunnels
     this.policeActive = false;
@@ -503,16 +529,16 @@ export class GameScene {
           !this.policeActive &&
           !this.policeReturnPending &&
           !this.sewerActive &&
-          stats.score >= POLICE_SCORE
+          stats.score >= (this.policeAt || POLICE_SCORE)
         ) {
           this.startPolice();
         }
-        if (!this.targetsActive && stats.score >= TARGET_SCORE) {
+        if (!this.targetsActive && stats.score >= (this.targetsAt || TARGET_SCORE)) {
           this.targetsActive = true;
           this.world.enableTargets();
           this.app.onTargetsStart();
         }
-        if (!this.robocopsActive && stats.score >= ROBOCOP_SCORE) {
+        if (!this.robocopsActive && stats.score >= (this.robocopsAt || ROBOCOP_SCORE)) {
           this.robocopsActive = true;
           this.world.enableRobocops();
           this.app.onRobocopsStart();
@@ -559,7 +585,10 @@ export class GameScene {
         this.sewerActive = true;
         this.phase = "running";
         this.manhole.visible = false;
-        this.ceilingHatch.visible = true;
+        // the exit hatch stays hidden until the climb begins: hanging above
+        // the runner for the whole tunnel it reads as a frozen dark shape
+        this.ceilingHatch.visible = false;
+        this.exitLadder.visible = false;
         this.runner.group.position.set(0, 0, 0);
         this.runner.group.rotation.set(0, 0, 0);
         this.runner.contactShadow.material.opacity = 0.5;
