@@ -91,6 +91,10 @@ export class App {
     this.game.onGameOver = (stats, type) => this.handleGameOver(stats, type);
 
     window.addEventListener("resize", () => this.onResize());
+    // шрифты подгружаются позже и меняют высоту текста в меню
+    if (document.fonts?.ready?.then) {
+      document.fonts.ready.then(() => this.syncMenuScroll()).catch(() => {});
+    }
     document.addEventListener("visibilitychange", () => {
       if (document.hidden && this.state === "playing") this.pause();
     });
@@ -103,6 +107,7 @@ export class App {
   cacheDom() {
     this.dom = {
       screens: Array.from(document.querySelectorAll(".screen")),
+      menuScreen: document.getElementById("screen-menu"),
       hudScore: document.getElementById("hud-score"),
       hudDist: document.getElementById("hud-dist"),
       hudCoins: document.getElementById("hud-coins"),
@@ -1076,6 +1081,16 @@ export class App {
   }
 
   /* ================================================================ */
+  /**
+   * Меню получает события только когда его реально есть чем крутить: пока
+   * всё влезает, жесты по фону остаются у canvas (свайп вверх = старт).
+   */
+  syncMenuScroll() {
+    const el = this.dom.menuScreen;
+    if (!el) return;
+    el.classList.toggle("is-scrollable", el.scrollHeight > el.clientHeight + 1);
+  }
+
   showScreens(names) {
     const set = new Set(names);
     this.dom.screens.forEach((screen) => {
@@ -1084,6 +1099,7 @@ export class App {
     if (document.activeElement && document.activeElement.blur) {
       document.activeElement.blur();
     }
+    this.syncMenuScroll();
   }
 
   showHint() {
@@ -1150,8 +1166,14 @@ export class App {
     this.dom.hudShield.hidden = !this.game.shield;
   }
 
+  /** Длительность усиления с учётом бонуса скина: 15 или, например, 18.8. */
+  durationText(value) {
+    const n = Number(value) || 0;
+    return Number.isInteger(n) ? String(n) : n.toFixed(1);
+  }
+
   onBoostStarted() {
-    this.toast("Прыжок ×2 — 10 секунд");
+    this.toast(`Прыжок ×2 — ${this.durationText(this.game.boostDuration)} секунд`);
   }
 
   onShieldStarted() {
@@ -1159,15 +1181,19 @@ export class App {
   }
 
   onMagnetStarted() {
-    this.toast("МАГНИТ — монеты притягиваются 15 секунд");
+    this.toast(`МАГНИТ — монеты притягиваются ${this.durationText(this.game.magnetDuration)} секунд`);
   }
 
   onDoubleStarted() {
-    this.toast("МОНЕТЫ ×2 — удвоенный сбор 15 секунд");
+    this.toast(`МОНЕТЫ ×2 — удвоенный сбор ${this.durationText(this.game.doubleDuration)} секунд`);
   }
 
   onShieldBreak() {
     this.toast("ЩИТ ПОГЛОТИЛ УДАР");
+  }
+
+  onGhostDodge() {
+    this.toast("СИЛУЭТ ПРОШЁЛ СКВОЗЬ ПРИЦЕЛ");
   }
 
   updateBestUI() {
@@ -1285,6 +1311,7 @@ export class App {
     this.menu.onResize(width, height);
     this.game.onResize(width, height);
     if (this.fxPass) this.fxPass.uniforms.uResolution.value.set(width, height);
+    this.syncMenuScroll();
   }
 
   /* ================================================================ */

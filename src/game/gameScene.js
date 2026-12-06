@@ -325,6 +325,9 @@ export class GameScene {
     this.robocopsAt = ROBOCOP_SCORE + (fx.hazardShift || 0);
     this.sewerLength = SEWER_LENGTH + (fx.sewerShift || 0);
     this.world.shieldGapScale = fx.shieldGapScale || 1;
+    // мишени ставятся реже, а часть выстрелов проходит сквозь призрак
+    this.world.targetGapScale = fx.targetGapScale || 1;
+    this.dodgeChance = fx.targetDodge || 0;
   }
 
   /* ---------------------------------------------------------------- */
@@ -475,6 +478,9 @@ export class GameScene {
     this.manhole.visible = false;
     this.ceilingHatch.visible = true;
     this.exitLadder.visible = true;
+    // the ceiling only gets its opening now: for the whole tunnel run before
+    // this it would just look like a hole in the concrete
+    this.world.setExitHole(true);
     this.app.onSewerEnd();
   }
 
@@ -512,6 +518,11 @@ export class GameScene {
           this.world.policeShotHit = false;
           if (this.shield) {
             this.absorbHit(null);
+          } else if (this.dodgeChance > 0 && Math.random() < this.dodgeChance) {
+            // «Призрак»: выстрел уходит сквозь силуэт, щит остаётся целым
+            this.shake = Math.max(this.shake, 0.8);
+            this.app.audio.sfx("ghostDodge");
+            this.app.onGhostDodge();
           } else if (this.shieldGrace <= 0) {
             this.crash();
             return;

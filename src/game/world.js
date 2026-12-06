@@ -104,6 +104,11 @@ export class World {
     this.nextRobocopZone = Infinity;
     this.sewerMode = false;
     this.shieldGapScale = 1;
+    this.targetGapScale = 1;
+    // the hatch opening in the ceiling is cut by the shader, so it needs a
+    // flag: a permanent hole looks like damage even while nobody is leaving
+    this.exitHoleOpen = false;
+    this.sewerCeilingUniforms = null;
     this.barrierHistory = [[], [], []];
 
     this.initMaterials();
@@ -545,6 +550,7 @@ export class World {
       side: THREE.DoubleSide,
     });
     ceilingMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uHoleOpen = { value: this.exitHoleOpen ? 1 : 0 };
       shader.vertexShader = shader.vertexShader
         .replace("#include <common>", "#include <common>\nvarying vec3 vCeilWorld;")
         .replace(
@@ -552,12 +558,16 @@ export class World {
           "#include <begin_vertex>\nvCeilWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;"
         );
       shader.fragmentShader = shader.fragmentShader
-        .replace("#include <common>", "#include <common>\nvarying vec3 vCeilWorld;")
+        .replace(
+          "#include <common>",
+          "#include <common>\nvarying vec3 vCeilWorld;\nuniform float uHoleOpen;"
+        )
         .replace(
           "void main() {",
           `void main() {
-      if (distance(vCeilWorld.xz, vec2(0.0, -6.0)) < 1.24) discard;`
+      if (uHoleOpen > 0.5 && distance(vCeilWorld.xz, vec2(0.0, -6.0)) < 1.24) discard;`
         );
+      this.sewerCeilingUniforms = shader.uniforms;
     };
     const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(17.4, 240), ceilingMat);
     ceiling.rotation.x = Math.PI / 2;
@@ -646,6 +656,17 @@ export class World {
       this.dashes.setMatrixAt(i, mock.matrix);
     }
     this.dashes.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Открывает/закрывает проём люка в потолке. */
+  setExitHole(open) {
+    this.exitHoleOpen = Boolean(open);
+    if (this.sewerCeilingUniforms) {
+      this.sewerCeilingUniforms.uHoleOpen.value = this.exitHoleOpen ? 1 : 0;
+      return;
+    }
+    // the shader has not been compiled yet — the flag is read at compile time
+    this.sewerCeiling.material.needsUpdate = true;
   }
 
   /** The tunnel structure has to move, or it reads as a floating shadow. */
@@ -801,7 +822,12 @@ export class World {
     this.robocopsEnabled = false;
     this.nextRobocopZone = Infinity;
     this.sewerMode = false;
+    this.exitHoleOpen = false;
+    this.targetGapScale = 1;
     this.barrierHistory = [[], [], []];
+    // если прошлый забег оборвался на подъёме, проём остаётся открытым в
+    // уже скомпилированном шейдере — закрываем его сразу
+    if (this.sewerCeilingUniforms) this.sewerCeilingUniforms.uHoleOpen.value = 0;
 
     // rebuild the pipeline of patterns
     const gap = this.gapFor(PLAYER_LANE_SPEED_START);
@@ -851,8 +877,10 @@ export class World {
       this.sewerFloorUniforms = null;
       this.sewerFloor.material.needsUpdate = true;
       this.sewerCeiling.material.needsUpdate = true;
+      this.setExitHole(false);
     } else {
       this.convertDitchesToStreet();
+      this.setExitHole(false);
     }
     this.applyModeLook(enabled);
 
@@ -1155,7 +1183,7 @@ export class World {
     }
     if (this.targetsEnabled && this.distance >= this.nextTargetZone) {
       this.spawnTargetZone(z);
-      this.nextTargetZone = this.distance + rand(250, 380);
+      this.nextTargetZone = this.distance + rand(250, 380) * (this.targetGapScale || 1);
       if (this.robocopsEnabled && this.nextRobocopZone <= this.distance) {
         this.nextRobocopZone = this.distance + rand(90, 150);
       }

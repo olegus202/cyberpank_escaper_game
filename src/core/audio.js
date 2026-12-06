@@ -600,6 +600,23 @@ export class AudioEngine {
         this.sweepNoise(t, 0.12, 0.045, 1800, 500, "bandpass");
         break;
       }
+      case "ghostDodge": {
+        // the shot passes through the runner: a hollow whoosh with a detune
+        const ctx = this.ctx;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(880, t);
+        osc.frequency.exponentialRampToValueAtTime(180, t + 0.26);
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(0.24, t + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.3);
+        osc.connect(g);
+        g.connect(this.sfxBus);
+        osc.start(t);
+        osc.stop(t + 0.32);
+        break;
+      }
       case "whistle": {
         const ctx = this.ctx;
         const osc = ctx.createOscillator();

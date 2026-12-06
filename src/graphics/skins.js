@@ -156,8 +156,8 @@ export const SKINS = [
     name: "Призрак",
     price: 2000,
     desc: "Белёсый силуэт, который сложно поймать в прицеле.",
-    perk: "«Магнит» и «Монеты ×2» длятся на 50% дольше, а буст прыжка — на 10%.",
-    fx: { powerScale: 1.5, boostScale: 1.1 },
+    perk: "Полиция выдвигается на 500 очков позже, мишени появляются вдвое реже, а 25% выстрелов проходят сквозь вас.",
+    fx: { policeShift: 500, targetGapScale: 2, targetDodge: 0.25 },
     palette: {
       jacket: 0xb8c8d8,
       jacketDark: 0x7a8aa8,
