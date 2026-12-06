@@ -13,12 +13,14 @@ const MAX_SPEED = 42;
 const BOOST_DURATION = 10;
 const MAGNET_DURATION = 15;
 const DOUBLE_DURATION = 15;
-const CHOICE_SCORE = 3000;
+export const CHOICE_SCORE = 3000;
 const POLICE_SCORE = 5000;
 const TARGET_SCORE = 6000;
 const ROBOCOP_SCORE = 7000;
 const SEWER_ENTRY_SCORE = 10000;
-const SEWER_LENGTH = 2500;
+// коллектор длинный: полиция возвращается через POLICE_RETURN_AFTER уже после
+// подъёма, поэтому её порог сдвигается автоматически вместе с длиной
+const SEWER_LENGTH = 4500;
 const POLICE_RETURN_AFTER = 1000;
 const SEWER_IN_DURATION = 1.8;
 const SEWER_OUT_DURATION = 1.8;
@@ -263,6 +265,7 @@ export class GameScene {
     this.policeReturnPending = false;
     this.policeReturnScore = 0;
     this.choiceShown = false;
+    this.frozenStats = null;
     this.policeActive = false;
     this.targetsActive = false;
     this.robocopsActive = false;
@@ -332,6 +335,9 @@ export class GameScene {
 
   /* ---------------------------------------------------------------- */
   getStats() {
+    // после нажатия «Да» счёт больше не набирается: он зафиксирован ровно
+    // на 3000 очках развилки
+    if (this.frozenStats) return this.frozenStats;
     const distance = Math.floor(this.world.distance);
     const coins = this.world.coinsCollected;
     return {
@@ -466,6 +472,10 @@ export class GameScene {
     this.ceilingHatch.visible = false;
     this.exitLadder.visible = false;
     this.rain.setEnabled(false);
+    // под землёй буста прыжка нет: он там ни на что не влияет, а его таймер
+    // во время катсцены всё равно не тикает — снимаем сразу
+    this.boost = 0;
+    this.runner.boost = false;
     this.app.onSewerStart();
   }
 
@@ -487,6 +497,17 @@ export class GameScene {
   /* ---------------------------------------------------------------- */
   startNuke() {
     if (this.phase !== "running") return;
+    /*
+     * Счёт ядерной концовки задаётся один раз, ровно на 3000, и дальше не
+     * растёт. Дистанцию и чипы подгоняем под это число: иначе при пороге
+     * «score >= 3000» на экране было бы «Счёт 3000 / Дистанция 3004 м», что
+     * выглядит как сломанная формула.
+     */
+    const live = this.getStats();
+    const distance = Math.min(live.distance, CHOICE_SCORE);
+    const coins = Math.min(live.coins, Math.floor((CHOICE_SCORE - distance) / 10));
+    this.frozenStats = { score: CHOICE_SCORE, distance, coins, speed: live.speed };
+
     this.phase = "nuking";
     this.nukeT = 0;
     this.boost = 0;

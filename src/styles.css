@@ -1109,6 +1109,12 @@ input[type="range"]::-moz-range-thumb {
   border: 1px solid rgba(255, 207, 77, 0.35);
   padding: 3px 7px;
 }
+/* релизный статус зелёный, «в разработке» остаётся янтарным */
+.changelog-status.ready {
+  color: var(--green);
+  border-color: rgba(53, 255, 208, 0.42);
+  box-shadow: 0 0 16px rgba(53, 255, 208, 0.14);
+}
 .changelog-group { margin-top: 16px; }
 .changelog-group-title {
   font-family: var(--font-display); font-size: 10px; letter-spacing: 0.22em;

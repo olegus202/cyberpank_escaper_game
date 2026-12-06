@@ -24,7 +24,7 @@ import { SKINS, SKIN_IDS, applySkin, findSkin } from "./graphics/skins.js";
 import { createNeonEnvironment } from "./graphics/environment.js";
 import { CyberFXShader } from "./graphics/fx.js";
 import { MenuScene } from "./game/menuScene.js";
-import { GameScene } from "./game/gameScene.js";
+import { GameScene, CHOICE_SCORE } from "./game/gameScene.js";
 
 const QUALITY_LABELS = { low: "низкое", medium: "среднее", high: "высокое" };
 
@@ -484,7 +484,9 @@ export class App {
   showEndingChoice(stats) {
     if (this.state !== "playing") return;
     this.state = "choice";
-    this.dom.choiceScore.textContent = formatNumber(stats.score);
+    // на панели всегда ровно 3000 — тот самый порог развилки, а не фактический
+    // счёт кадра (он мог быть 3004 только что набранным очком)
+    this.dom.choiceScore.textContent = formatNumber(CHOICE_SCORE);
     this.showScreens(["hud", "choice"]);
     this.audio.setDucked(true);
     this.audio.sfx("alarm");
@@ -1339,6 +1341,9 @@ export class App {
         break;
       case "ending":
         this.game.update(dt);
+        // счёт ядерки заморожен на 3000 — HUD должен показать именно его,
+        // а не последние 3004, снятые до нажатия «Да»
+        this.updateHud();
         break;
       case "paused":
         break;
