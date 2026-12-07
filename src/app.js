@@ -93,7 +93,7 @@ export class App {
     window.addEventListener("resize", () => this.onResize());
     // шрифты подгружаются позже и меняют высоту текста в меню
     if (document.fonts?.ready?.then) {
-      document.fonts.ready.then(() => this.syncMenuScroll()).catch(() => {});
+      document.fonts.ready.then(() => this.syncScreenScroll()).catch(() => {});
     }
     document.addEventListener("visibilitychange", () => {
       if (document.hidden && this.state === "playing") this.pause();
@@ -612,6 +612,7 @@ export class App {
     });
     this.syncProfileUI();
     this.submitRun(stats);
+    this.syncScreenScroll();
   }
 
   /* ================================================================ */
@@ -657,6 +658,7 @@ export class App {
         res.reason === "offline"
           ? "Нет сети — результаты сохранены в аккаунте"
           : `Не удалось отправить (${detail}${host ? `, ${host}` : ""}) — сохранено локально`;
+      this.syncScreenScroll();
       return;
     }
 
@@ -672,6 +674,7 @@ export class App {
     if (rank) {
       text.textContent = `Онлайн: #${rank} по очкам · монеты аккаунта: ${coins}`;
     }
+    this.syncScreenScroll();
   }
 
   openChangelog() {
@@ -820,6 +823,7 @@ export class App {
     }
 
     grid.append(fragment);
+    this.syncScreenScroll();
   }
 
   /** Монеты аккаунта видны в меню, магазине и на экране рекордов. */
@@ -939,6 +943,7 @@ export class App {
         : "Сыграй первый забег — результат появится здесь.";
       empty.append(title, note);
       this.dom.recordsList.append(empty);
+      this.syncScreenScroll();
       return;
     }
 
@@ -981,6 +986,7 @@ export class App {
     });
 
     this.dom.recordsList.append(fragment);
+    this.syncScreenScroll();
   }
 
   setRecordsStatus(text, kind) {
@@ -1084,24 +1090,34 @@ export class App {
 
   /* ================================================================ */
   /**
-   * Меню получает события только когда его реально есть чем крутить: пока
-   * всё влезает, жесты по фону остаются у canvas (свайп вверх = старт).
+   * Любая панель, которая перестаёт помещаться по высоте, получает прокрутку:
+   * класс is-scrollable включает overflow у всего экрана. Пока всё влезает,
+   * класс не ставится и жесты по фону остаются у canvas (свайп вверх = старт).
    */
-  syncMenuScroll() {
-    const el = this.dom.menuScreen;
-    if (!el) return;
-    el.classList.toggle("is-scrollable", el.scrollHeight > el.clientHeight + 1);
+  syncScreenScroll() {
+    this.dom.screens.forEach((screen) => {
+      if (!screen || screen === this.dom.hudScreen) return;
+      screen.classList.toggle("is-scrollable", screen.scrollHeight > screen.clientHeight + 1);
+    });
   }
 
   showScreens(names) {
     const set = new Set(names);
+    const opened = [];
     this.dom.screens.forEach((screen) => {
-      screen.classList.toggle("active", set.has(screen.id.replace("screen-", "")));
+      const active = set.has(screen.id.replace("screen-", ""));
+      const wasActive = screen.classList.contains("active");
+      screen.classList.toggle("active", active);
+      if (active && !wasActive) opened.push(screen);
     });
     if (document.activeElement && document.activeElement.blur) {
       document.activeElement.blur();
     }
-    this.syncMenuScroll();
+    this.syncScreenScroll();
+    // только что открытая панель показывается с начала, а не с прошлой прокрутки
+    opened.forEach((screen) => {
+      screen.scrollTop = 0;
+    });
   }
 
   showHint() {
@@ -1313,7 +1329,7 @@ export class App {
     this.menu.onResize(width, height);
     this.game.onResize(width, height);
     if (this.fxPass) this.fxPass.uniforms.uResolution.value.set(width, height);
-    this.syncMenuScroll();
+    this.syncScreenScroll();
   }
 
   /* ================================================================ */

@@ -97,7 +97,11 @@ html, body {
     radial-gradient(ellipse at 50% 45%, transparent 30%, rgba(2, 2, 10, 0.38) 75%, rgba(2, 2, 10, 0.8) 100%);
 }
 
-#ui { position: fixed; inset: 0; z-index: 10; pointer-events: none; }
+#ui {
+  position: fixed; inset: 0; z-index: 10; pointer-events: none;
+  /* 100dvh учитывает адресную строку мобильного браузера */
+  height: 100vh; height: 100dvh; bottom: auto;
+}
 
 .screen {
   position: absolute; inset: 0;
@@ -107,6 +111,24 @@ html, body {
   pointer-events: none;
 }
 .screen.active { opacity: 1; visibility: visible; }
+
+/* Экраны-панели: как только содержимое перестаёт влезать по высоте, JS
+   ставит is-scrollable и весь экран начинает прокручиваться. Пока места
+   хватает, класс не ставится и жесты по фону остаются у canvas. */
+.screen.is-scrollable {
+  align-items: flex-start;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  pointer-events: auto;
+}
+.screen.is-scrollable::-webkit-scrollbar { width: 4px; }
+.screen.is-scrollable::-webkit-scrollbar-thumb { background: var(--cyan-soft); }
+/* auto-отступы центрируют панель, когда место есть, и прижимают её к верху,
+   когда панель выше экрана (иначе верх обрезался бы) */
+.screen.is-scrollable > .panel { margin-block: auto; }
 
 button, input, .switch-row, .segmented, label { pointer-events: auto; }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
@@ -323,8 +345,10 @@ kbd {
 }
 .panel {
   position: relative;
-  width: min(720px, 94vw);
-  max-height: 92vh;
+  width: min(720px, 100%);
+  /* высоту не ограничиваем: если панель выше экрана, прокручивается сам
+     экран (см. .screen.is-scrollable), а не обрезается низ или верх */
+  max-height: none;
   display: flex; flex-direction: column;
   padding: clamp(20px, 3.4vh, 34px) clamp(20px, 3.4vw, 38px);
   background:
@@ -672,7 +696,7 @@ input[type="range"]::-moz-range-thumb {
    PAUSE / GAMEOVER
    =========================================================== */
 #screen-pause { background: rgba(3, 4, 12, 0.55); backdrop-filter: blur(7px); }
-.panel.compact { width: min(460px, 92vw); }
+.panel.compact { width: min(460px, 100%); }
 .panel-text { margin-bottom: 4px; }
 .panel-actions { display: flex; flex-direction: column; gap: 9px; margin-top: 22px; }
 .panel-actions .btn { justify-content: center; }
@@ -688,7 +712,7 @@ input[type="range"]::-moz-range-thumb {
   padding: 18px;
 }
 .choice-panel {
-  width: min(500px, 94vw);
+  width: min(500px, 100%);
   border-color: rgba(255, 46, 60, 0.42);
   animation: panelIn 0.45s var(--ease), choicePulse 2.2s ease-in-out infinite;
 }
@@ -744,7 +768,7 @@ input[type="range"]::-moz-range-thumb {
 }
 
 #screen-gameover { background: radial-gradient(ellipse at 50% 50%, rgba(40, 0, 24, 0.35), rgba(3, 3, 10, 0.82)); backdrop-filter: blur(5px); }
-.over-panel { width: min(600px, 94vw); border-color: rgba(255, 46, 136, 0.28); }
+.over-panel { width: min(600px, 100%); border-color: rgba(255, 46, 136, 0.28); }
 .over-panel::before { background: linear-gradient(90deg, transparent, var(--magenta)); }
 .over-kicker {
   font-family: var(--font-display); font-size: 8px; letter-spacing: 0.3em;
@@ -861,7 +885,10 @@ input[type="range"]::-moz-range-thumb {
   backdrop-filter: blur(4px);
   padding: 18px;
 }
-.records-panel { width: min(780px, 96vw); }
+.records-panel { width: min(780px, 100%); }
+/* «Назад» и «Обновить» переехали в шапку: до них не надо докручивать
+   панель до низа (список внутри прокручивается отдельно) */
+.panel-head-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 .records-me {
   display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
   margin-top: 18px; padding: 10px 14px;
@@ -991,7 +1018,6 @@ input[type="range"]::-moz-range-thumb {
   font-size: 13px; letter-spacing: 0.06em; line-height: 1.7; color: var(--muted);
 }
 .records-empty b { display: block; color: var(--cyan); font-family: var(--font-display); font-size: 11px; letter-spacing: 0.2em; margin-bottom: 6px; }
-.records-panel .panel-foot { margin-top: 16px; }
 
 /* ---------- магазин скинов ---------- */
 /* прокручивается весь экран, а не только сетка: тогда колесо работает,
@@ -1012,7 +1038,7 @@ input[type="range"]::-moz-range-thumb {
 #screen-shop::-webkit-scrollbar-thumb { background: var(--cyan-soft); }
 /* margin:auto центрирует панель, когда место есть, и не обрезает её сверху,
    когда контента больше, чем экран */
-.shop-panel { width: min(820px, 96vw); margin: auto; max-height: none; }
+.shop-panel { width: min(820px, 100%); margin: auto; max-height: none; }
 .shop-balance {
   display: flex; align-items: flex-end; gap: 20px; flex-wrap: wrap;
   margin-top: 18px; padding: 12px 14px;
@@ -1088,7 +1114,7 @@ input[type="range"]::-moz-range-thumb {
   backdrop-filter: blur(4px);
   padding: 18px;
 }
-.changelog-panel { width: min(640px, 96vw); }
+.changelog-panel { width: min(640px, 100%); }
 .changelog-version {
   display: flex; align-items: center; gap: 10px;
   margin-top: 16px; padding: 10px 14px;
@@ -1152,19 +1178,25 @@ input[type="range"]::-moz-range-thumb {
 /* ---------- name modal ---------- */
 .modal {
   position: fixed; inset: 0; z-index: 30;
-  display: flex; align-items: center; justify-content: center;
+  display: flex; align-items: flex-start; justify-content: center;
   padding: 18px;
   background: rgba(3, 4, 12, 0.68);
   backdrop-filter: blur(7px);
   opacity: 0;
   transition: opacity 0.25s var(--ease);
   pointer-events: auto;
+  /* клавиатура на телефоне ужимает экран — диалог должен прокручиваться */
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
 }
+.modal .panel { margin-block: auto; }
 .modal[hidden] { display: none; }
 .modal.in { opacity: 1; }
 .modal .panel { transform: translateY(12px) scale(0.99); transition: transform 0.3s var(--ease); }
 .modal.in .panel { transform: none; }
-.name-panel { width: min(520px, 94vw); }
+.name-panel { width: min(520px, 100%); }
 .name-field { position: relative; margin-top: 18px; }
 .name-field input {
   width: 100%; padding: 15px 58px 15px 16px;
@@ -1293,19 +1325,6 @@ input[type="range"]::-moz-range-thumb {
   .hint-swipe { display: inline-flex !important; }
   .hint-chips .chip:not(.chip-touch) { display: none; }
   .hud-center { display: none; }
-  .hud-right { gap: 6px; position: relative; }
-  .hud-police {
-    position: absolute;
-    top: calc(100% + 8px);
-    right: 0;
-    padding: 7px 9px;
-  }
-  .hud-police span { display: none; }
-  /* pursuit + boost + shield would overflow the narrow HUD: compact them */
-  #screen-hud.police .hud-shield .shield-label { display: none; }
-  #screen-hud.police .hud-boost .boost-bar { display: none; }
-  #screen-hud.police .hud-boost { padding: 7px 9px; }
-  #screen-hud.police .hud-shield { padding: 7px 9px; }
   .hud-hint { gap: 10px; font-size: 10.5px; padding: 8px 12px; bottom: 18px; }
   .hud-hint .hint-swipe { display: none !important; }
   .hud-hint span:not(.hint-swipe) { display: none; }
@@ -1346,14 +1365,52 @@ input[type="range"]::-moz-range-thumb {
   .records-cell.active { font-size: 12.5px; }
   .records-status { font-size: 7px; letter-spacing: 0.16em; }
   .records-sort { gap: 6px; }
+  .btn-xs { padding: 10px 12px; font-size: 9px; min-height: 36px; }
+  .panel-head-actions .btn-xs { min-height: 40px; }
+  .panel-head-actions { gap: 6px; }
   .shop-grid { grid-template-columns: 1fr; }
   .shop-balance-main b { font-size: 20px; }
   .changelog-panel { width: 100%; }
-  .changelog-list { max-height: 40vh; overflow-y: auto; }
   .changelog-item { font-size: 12px; line-height: 1.5; }
-  .name-field input { font-size: 15px; padding: 13px 52px 13px 13px; }
+  .name-field input { font-size: 16px; padding: 13px 52px 13px 13px; }
   .modal .panel-actions { margin-top: 18px; }
   .modal { align-items: flex-start; padding-top: max(8vh, 26px); }
+}
+
+/* ---------- телефоны: HUD ---------- */
+/* У бустов остаётся только иконка (никаких подписей и полосок).
+ * Пауза вынесена из потока в правый верхний угол и не может уехать за
+ * экран: бусты переносятся на новую строку, но кнопку не сдвигают. */
+@media (max-width: 620px), (hover: none) and (pointer: coarse) {
+  .hud-top { gap: 8px; }
+  .hud-score { flex: 0 0 auto; }
+  .hud-value { white-space: nowrap; font-size: clamp(22px, 6.6vw, 40px); }
+  .hud-right {
+    position: relative;
+    flex: 1 1 auto; min-width: 0;
+    flex-wrap: wrap; justify-content: flex-end;
+    gap: 4px; row-gap: 6px;
+    padding-right: 48px; /* место под паузу */
+  }
+  #screen-hud .icon-btn {
+    position: absolute; top: 0; right: 0; z-index: 3;
+    width: 42px; height: 42px;
+  }
+  .hud-boost, .hud-shield { padding: 6px; gap: 0; }
+  .hud-boost .boost-label,
+  .hud-boost .boost-bar,
+  .hud-shield .shield-label { display: none; }
+  .hud-boost svg, .hud-shield svg { width: 16px; height: 16px; }
+  .hud-coins { padding: 6px 9px 6px 7px; gap: 4px; }
+  .hud-coins svg { width: 14px; height: 14px; }
+  .hud-coins span { font-size: 12px; }
+  .hud-police {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 48px;
+    padding: 6px 8px;
+  }
+  .hud-police span { display: none; }
 }
 
 @media (max-height: 560px) and (orientation: landscape) {
@@ -1366,9 +1423,7 @@ input[type="range"]::-moz-range-thumb {
   .btn { padding: 10px 16px; font-size: 10px; }
   .best { padding-top: 5px; margin-top: 5px; }
   .hint-chips { display: none; }
-  .settings-body { max-height: 48vh; }
   .records-list { max-height: 34vh; }
-  .changelog-list { max-height: 34vh; }
   .records-me { margin-top: 10px; padding: 7px 10px; }
   .records-panel .panel-head h2 { font-size: 24px; }
   .changelog-panel .panel-head h2 { font-size: 24px; }
@@ -1382,4 +1437,38 @@ input[type="range"]::-moz-range-thumb {
 @media (prefers-reduced-motion: reduce) {
   .logo-line::before, .logo-line::after, .over-title { animation: none; }
   .panel { animation: none; }
+}
+
+/* ===========================================================
+   ТЕЛЕФОНЫ: SAFE AREA
+   =========================================================== */
+/* вырез, скругления и «домашняя» полоса: панели не заезжают под них */
+@media (max-width: 620px) {
+  #screen-menu {
+    padding: max(20px, env(safe-area-inset-top)) 18px max(26px, env(safe-area-inset-bottom));
+  }
+  #screen-settings, #screen-records, #screen-shop, #screen-changelog,
+  #screen-choice, #screen-gameover {
+    padding: max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+      max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  }
+  #screen-hud {
+    padding-top: max(14px, env(safe-area-inset-top));
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+  }
+  .hud-hint { bottom: max(18px, env(safe-area-inset-bottom)); }
+}
+
+/* ландшафт: вырез может оказаться сбоку */
+@media (hover: none) and (pointer: coarse) and (min-width: 621px) {
+  #screen-settings, #screen-records, #screen-shop, #screen-changelog,
+  #screen-choice, #screen-gameover {
+    padding-left: max(18px, env(safe-area-inset-left));
+    padding-right: max(18px, env(safe-area-inset-right));
+  }
+  #screen-hud {
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+  }
 }
