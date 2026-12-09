@@ -505,18 +505,36 @@
 
         <p class="panel-text" id="account-text">Аккаунт защищён паролем.</p>
 
-        <label class="account-field" data-field="old" hidden>
-          <span>Текущий пароль</span>
-          <input id="account-old" type="password" maxlength="64" autocomplete="current-password" />
-        </label>
-        <label class="account-field" data-field="pass">
-          <span id="account-pass-label">Пароль</span>
-          <input id="account-pass" type="password" maxlength="64" autocomplete="current-password" />
-        </label>
-        <label class="account-field" data-field="repeat" hidden>
-          <span>Повторите пароль</span>
-          <input id="account-repeat" type="password" maxlength="64" autocomplete="new-password" />
-        </label>
+        <div class="account-field" data-field="old" hidden>
+          <label for="account-old">Текущий пароль</label>
+          <div class="account-input">
+            <input id="account-old" type="password" maxlength="64" autocomplete="current-password" />
+            <button class="account-eye" type="button" data-action="toggle-password" data-target="account-old"
+              aria-label="Показать пароль" aria-pressed="false" title="Показать пароль">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="account-field" data-field="pass">
+          <label for="account-pass" id="account-pass-label">Пароль</label>
+          <div class="account-input">
+            <input id="account-pass" type="password" maxlength="64" autocomplete="current-password" />
+            <button class="account-eye" type="button" data-action="toggle-password" data-target="account-pass"
+              aria-label="Показать пароль" aria-pressed="false" title="Показать пароль">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="account-field" data-field="repeat" hidden>
+          <label for="account-repeat">Повторите пароль</label>
+          <div class="account-input">
+            <input id="account-repeat" type="password" maxlength="64" autocomplete="new-password" />
+            <button class="account-eye" type="button" data-action="toggle-password" data-target="account-repeat"
+              aria-label="Показать пароль" aria-pressed="false" title="Показать пароль">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
 
         <div class="name-error" id="account-error">Неверный пароль</div>
         <div class="name-hint" id="account-hint">Пароль хранится в облаке в виде хэша.</div>

@@ -356,6 +356,9 @@ export class App {
       case "account-submit":
         this.submitAccount();
         break;
+      case "toggle-password":
+        this.togglePasswordVisibility(button);
+        break;
       case "account-alt":
         this.accountAlt();
         break;
@@ -1357,6 +1360,7 @@ export class App {
     this.dom.accountOld.value = "";
     this.dom.accountPass.value = "";
     this.dom.accountRepeat.value = "";
+    this.resetPasswordVisibility();
     this.clearAccountError();
     if (error) this.setAccountError(error);
 
@@ -1417,6 +1421,38 @@ export class App {
 
   clearAccountError() {
     this.dom.accountError?.classList.remove("show");
+  }
+
+  /** Глазок в поле пароля: показать или снова скрыть введённое. */
+  togglePasswordVisibility(button) {
+    const input = button?.dataset?.target
+      ? document.getElementById(button.dataset.target)
+      : null;
+    if (!input) return;
+
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    button.classList.toggle("is-on", show);
+    button.setAttribute("aria-pressed", String(show));
+    const label = show ? "Скрыть пароль" : "Показать пароль";
+    button.title = label;
+    button.setAttribute("aria-label", label);
+
+    input.focus();
+    const end = input.value.length;
+    if (input.setSelectionRange) input.setSelectionRange(end, end);
+  }
+
+  resetPasswordVisibility() {
+    [this.dom.accountOld, this.dom.accountPass, this.dom.accountRepeat].forEach((input) => {
+      if (input) input.type = "password";
+    });
+    document.querySelectorAll("#account-modal .account-eye").forEach((button) => {
+      button.classList.remove("is-on");
+      button.setAttribute("aria-pressed", "false");
+      button.title = "Показать пароль";
+      button.setAttribute("aria-label", "Показать пароль");
+    });
   }
 
   async submitAccount() {

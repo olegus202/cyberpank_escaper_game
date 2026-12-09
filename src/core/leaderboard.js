@@ -76,7 +76,8 @@ function normalizeEntry(raw) {
   if (!raw || typeof raw !== "object") return null;
   const name = sanitizeName(raw.name);
   const score = clampInt(raw.score, 0, 999999999);
-  const record = clampInt(raw.record ?? raw.score, 0, 9999999);
+  // нет рекорда за забег — это 0, а не накопленные очки
+  const record = clampInt(raw.record ?? 0, 0, 9999999);
   if (!name || (score <= 0 && record <= 0)) return null;
   // старые строки хранили в `coins` чипы одного забега; для них чипы = coins
   const legacyRunChips = clampInt(raw.coins, 0, 999999);

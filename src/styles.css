@@ -1252,9 +1252,33 @@ input[type="range"]::-moz-range-thumb {
 .account-panel { width: min(520px, 100%); }
 .account-field { display: grid; gap: 6px; margin-top: 12px; }
 .account-field[hidden] { display: none; }
-.account-field > span {
+.account-field > span,
+.account-field > label {
   font-family: var(--font-display); font-size: 8px; letter-spacing: 0.2em;
   text-transform: uppercase; color: var(--muted);
+}
+.account-input { position: relative; }
+.account-field .account-input input { padding-right: 52px; }
+.account-eye {
+  position: absolute; top: 50%; right: 7px; transform: translateY(-50%);
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 36px; height: 36px; padding: 0;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: color 0.2s, border-color 0.2s, box-shadow 0.2s;
+}
+.account-eye svg {
+  width: 19px; height: 19px;
+  fill: none; stroke: currentColor; stroke-width: 1.7;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.account-eye:hover { color: var(--cyan); border-color: rgba(77, 243, 255, 0.28); }
+.account-eye.is-on {
+  color: var(--cyan);
+  border-color: rgba(77, 243, 255, 0.4);
+  box-shadow: 0 0 12px rgba(77, 243, 255, 0.16);
 }
 .account-field input {
   width: 100%; padding: 13px 16px;
@@ -1410,6 +1434,7 @@ input[type="range"]::-moz-range-thumb {
   .records-sort { gap: 6px; }
   .dev-toggle { width: 28px; height: 28px; font-size: 15px; }
   .records-name-row { gap: 5px; }
+  .account-eye { width: 40px; height: 40px; }
   .btn-xs { padding: 10px 12px; font-size: 9px; min-height: 36px; }
   .panel-head-actions .btn-xs { min-height: 40px; }
   .panel-head-actions { gap: 6px; }
