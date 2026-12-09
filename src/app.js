@@ -15,10 +15,12 @@ import {
   setName,
   sanitizeName,
   isValidName,
+  playerKey,
   rankOf,
   sortLabel,
   SORTS,
 } from "./core/leaderboard.js";
+import { isPasswordValid, PASSWORD_LIMITS } from "./core/password.js";
 import { Profile } from "./core/profile.js";
 import { SKINS, SKIN_IDS, applySkin, findSkin } from "./graphics/skins.js";
 import { createNeonEnvironment } from "./graphics/environment.js";
@@ -72,6 +74,13 @@ export class App {
     this.lastCoins = -1;
     this.lastDistance = -1;
     this.nameModal = null;
+    this.accountModal = null;
+    this.accountHideTimer = 0;
+    this.authUser = "";
+    this.authUnlocked = false;
+    this.authOffline = false;
+    this.pendingPasswordChange = false;
+    this.recordsData = [];
     this.recordsToken = 0;
 
     this.cacheDom();
@@ -87,6 +96,7 @@ export class App {
     this.setupInput();
     this.setupAudioUnlock();
     this.scheduleNamePrompt();
+    this.scheduleAccountPrompt();
 
     this.game.onGameOver = (stats, type) => this.handleGameOver(stats, type);
 
@@ -168,6 +178,24 @@ export class App {
       nameError: document.getElementById("name-error"),
       nameSave: document.getElementById("name-save"),
       nameCancel: document.getElementById("name-cancel"),
+      accountModal: document.getElementById("account-modal"),
+      accountKicker: document.getElementById("account-kicker"),
+      accountTitle: document.getElementById("account-title"),
+      accountText: document.getElementById("account-text"),
+      accountOld: document.getElementById("account-old"),
+      accountPass: document.getElementById("account-pass"),
+      accountRepeat: document.getElementById("account-repeat"),
+      accountPassLabel: document.getElementById("account-pass-label"),
+      accountError: document.getElementById("account-error"),
+      accountHint: document.getElementById("account-hint"),
+      accountSubmit: document.getElementById("account-submit"),
+      accountAlt: document.getElementById("account-alt"),
+      accountCancel: document.getElementById("account-cancel"),
+      accountFields: {
+        old: document.querySelector('#account-modal [data-field="old"]'),
+        pass: document.querySelector('#account-modal [data-field="pass"]'),
+        repeat: document.querySelector('#account-modal [data-field="repeat"]'),
+      },
     };
 
     // hit flash element
@@ -184,7 +212,7 @@ export class App {
       left: () => this.handleAction("left"),
       right: () => this.handleAction("right"),
       jump: () => {
-        if (this.nameModal) return;
+        if (this.nameModal || this.accountModal) return;
         if (this.state === "menu") {
           this.startGame();
         } else {
@@ -274,6 +302,23 @@ export class App {
         this.closeNameModal();
       }
     });
+
+    // --- пароль аккаунта ---
+    [this.dom.accountOld, this.dom.accountPass, this.dom.accountRepeat].forEach((input) => {
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          this.submitAccount();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          this.closeAccountModal();
+        }
+      });
+      input.addEventListener("input", () => this.clearAccountError());
+    });
+    this.dom.accountModal.addEventListener("click", (event) => {
+      if (event.target === this.dom.accountModal) this.closeAccountModal();
+    });
   }
 
   handleUIAction(action, button = null) {
@@ -299,6 +344,23 @@ export class App {
         break;
       case "sort-records":
         if (button?.dataset.sort) this.setRecordsSort(button.dataset.sort);
+        break;
+      case "toggle-dev":
+        if (button?.dataset.player) {
+          this.toggleDev(button.dataset.player, button.dataset.dev !== "1");
+        }
+        break;
+      case "change-password":
+        this.requestPasswordChange();
+        break;
+      case "account-submit":
+        this.submitAccount();
+        break;
+      case "account-alt":
+        this.accountAlt();
+        break;
+      case "account-cancel":
+        this.closeAccountModal();
         break;
       case "changelog":
         this.openChangelog();
@@ -352,11 +414,12 @@ export class App {
 
   /* ================================================================ */
   handleAction(action) {
-    if (this.state !== "playing" || this.nameModal) return;
+    if (this.state !== "playing" || this.nameModal || this.accountModal) return;
     this.game.action(action);
   }
 
   handlePauseKey() {
+    if (this.accountModal) return;
     if (this.nameModal) {
       if (!this.nameModal.required) this.closeNameModal();
       return;
@@ -387,7 +450,7 @@ export class App {
   }
 
   handleConfirm() {
-    if (this.nameModal) return;
+    if (this.nameModal || this.accountModal) return;
     if (this.state === "choice" || this.state === "ending") return;
     if (this.state === "menu") this.startGame();
     else if (this.state === "paused") this.resume();
@@ -425,9 +488,15 @@ export class App {
   }
 
   startGame() {
-    if (this.transitioning) return;
+    if (this.transitioning || this.accountModal) return;
     if (!getName()) {
       this.openNameModal(true, () => this.startGame());
+      return;
+    }
+    // вход в аккаунт — условие игры: иначе пароль спрашивался бы только
+    // при открытии меню и его легко было бы обойти кнопкой «Играть»
+    if (this.leaderboard.enabled && !this.authUnlocked && !this.authOffline) {
+      this.openAccountModal("auto");
       return;
     }
     this.audio.resume();
@@ -892,13 +961,20 @@ export class App {
     this.dom.recordsList.textContent = "";
 
     // 100 строк: их хватает и на показ топ-20, и на поиск места игрока
-    const res = await this.leaderboard.top(100, field);
+    const [res, devMap] = await Promise.all([
+      this.leaderboard.top(100, field),
+      this.leaderboard.devFlags(),
+    ]);
     if (token !== this.recordsToken || this.state !== "records") return;
 
-    const scores = (res.scores || []).slice(0, 20);
     const all = res.scores || [];
+    const scores = all.slice(0, 20);
+    // метки разработчиков живут отдельно от очков — подмешиваем их к строкам
+    scores.forEach((entry) => {
+      entry.dev = Boolean(devMap.get(entry.player || playerKey(entry.name)) || entry.dev);
+    });
+    this.recordsData = scores;
     const name = getName() || "";
-    const me = name.toLowerCase();
     const myRank = name ? rankOf(all, name) : 0;
 
     if (this.dom.meRank) {
@@ -918,7 +994,7 @@ export class App {
       );
     } else if (res.reason === "off") {
       this.setRecordsStatus(
-        "Онлайн-рекорды не подключены: не задан URL базы · локальные результаты",
+        "Лидерборды не подключены: не задан URL базы · локальные результаты",
         "warn"
       );
     } else if (res.reason === "offline") {
@@ -947,6 +1023,20 @@ export class App {
       return;
     }
 
+    this.renderRecords();
+  }
+
+  renderRecords() {
+    const list = this.dom.recordsList;
+    if (!list) return;
+    list.textContent = "";
+
+    const scores = this.recordsData || [];
+    if (!scores.length) return;
+    const field = this.sortField;
+    const me = (getName() || "").toLowerCase();
+    const canMark = this.isDevAccount();
+
     const cell = (value, key, unit = "") => {
       const span = document.createElement("span");
       span.className = "records-cell";
@@ -969,9 +1059,36 @@ export class App {
 
       const player = document.createElement("span");
       player.className = "records-player";
+      const nameRow = document.createElement("span");
+      nameRow.className = "records-name-row";
       const playerName = document.createElement("b");
       playerName.textContent = entry.name;
-      player.append(playerName);
+      nameRow.append(playerName);
+
+      if (entry.dev) {
+        const badge = document.createElement("span");
+        badge.className = "dev-badge";
+        badge.textContent = "🛠️";
+        badge.title = "Разработчик";
+        badge.setAttribute("aria-label", "Разработчик");
+        nameRow.append(badge);
+      }
+
+      if (canMark) {
+        const toggle = document.createElement("button");
+        const decorated = Boolean(entry.dev);
+        toggle.type = "button";
+        toggle.className = decorated ? "dev-toggle is-on" : "dev-toggle";
+        toggle.dataset.action = "toggle-dev";
+        toggle.dataset.player = entry.player || playerKey(entry.name);
+        toggle.dataset.dev = decorated ? "1" : "0";
+        toggle.textContent = "🛠️";
+        toggle.title = decorated ? "Снять метку разработчика" : "Отметить как разработчика";
+        toggle.setAttribute("aria-label", toggle.title);
+        nameRow.append(toggle);
+      }
+
+      player.append(nameRow);
 
       row.append(
         rank,
@@ -985,7 +1102,7 @@ export class App {
       fragment.append(row);
     });
 
-    this.dom.recordsList.append(fragment);
+    list.append(fragment);
     this.syncScreenScroll();
   }
 
@@ -1062,6 +1179,8 @@ export class App {
       return;
     }
 
+    const previous = getName();
+    const changed = playerKey(previous) !== playerKey(name);
     setName(name);
     this.syncPlayerName();
     if (this.state === "records") this.loadRecords();
@@ -1073,6 +1192,8 @@ export class App {
     this.dom.nameError.classList.remove("show");
 
     if (!wasRequired) this.toast("Позывной сохранён");
+    // другой позывной — другой аккаунт: пароль спрашиваем заново
+    if (changed) this.promptAccountAfterName();
     if (done) done();
   }
 
@@ -1086,6 +1207,373 @@ export class App {
     this.dom.nameInput.classList.toggle("valid", ok);
     this.dom.nameError.classList.toggle("show", raw.length > 0 && !ok);
     if (ok) this.dom.nameError.classList.remove("show");
+  }
+
+  /* ================================================================ */
+  /*  Пароль аккаунта                                                  */
+  /* ================================================================ */
+
+  scheduleAccountPrompt() {
+    if (!this.leaderboard.enabled || !getName()) return;
+    window.setTimeout(() => {
+      if (!this.nameModal && !this.accountModal) {
+        this.openAccountModal("auto");
+      }
+    }, 500);
+  }
+
+  /** Другой позывной — другой аккаунт: сбрасываем вход и спрашиваем пароль. */
+  promptAccountAfterName() {
+    this.authUser = "";
+    this.authUnlocked = false;
+    this.authOffline = false;
+    this.pendingPasswordChange = false;
+    if (!this.leaderboard.enabled) return;
+    window.setTimeout(() => {
+      if (!this.nameModal && !this.accountModal) this.openAccountModal("auto");
+    }, 320);
+  }
+
+  isAccountUnlocked() {
+    const name = getName();
+    return Boolean(name) && this.authUnlocked && this.authUser === playerKey(name);
+  }
+
+  /** Шестерёнку (инструменты) может ставить только olegus202. */
+  isDevAccount() {
+    return this.isAccountUnlocked() && playerKey(getName()) === "olegus202";
+  }
+
+  async openAccountModal(mode = "auto") {
+    if (!this.leaderboard.enabled) {
+      if (mode === "change") this.toast("Облако не подключено — пароль не сменить");
+      return;
+    }
+    const name = getName();
+    if (!name) {
+      this.openNameModal(true);
+      return;
+    }
+    if (this.accountModal) {
+      this.focusAccountField();
+      return;
+    }
+
+    // пока проверяем облако, играть нельзя: иначе можно обойти вход
+    this.showAccountModal("loading", null, { busy: true });
+    const res = await this.leaderboard.account(name);
+    if (!this.accountModal) return;
+
+    if (!res.ok) {
+      if (mode === "change") {
+        this.closeAccountModal(true);
+        this.toast("Нет связи с облаком — пароль не сменить");
+        return;
+      }
+      this.authOffline = true;
+      this.showAccountModal("login", null, {
+        offline: true,
+        error: `Не удалось проверить аккаунт: ${res.detail || "нет связи с облаком"}`,
+      });
+      return;
+    }
+
+    const row = res.row;
+    const hasPass = Boolean(row && row.passHash);
+    let target = mode;
+
+    if (mode === "auto" || mode === "login") {
+      target = hasPass ? "login" : "set";
+    } else if (mode === "change") {
+      if (!hasPass) {
+        target = "set";
+      } else if (!this.isAccountUnlocked()) {
+        this.pendingPasswordChange = true;
+        target = "login";
+      }
+    }
+
+    this.showAccountModal(target, row);
+  }
+
+  showAccountModal(mode, row, { offline = false, error = "", busy = false } = {}) {
+    const name = getName();
+    this.accountModal = {
+      mode,
+      row: row ?? this.accountModal?.row ?? null,
+      offline,
+      allowClose: offline || mode === "change",
+      busy,
+    };
+
+    const isLogin = mode === "login";
+    const isSet = mode === "set";
+    const isChange = mode === "change";
+
+    this.dom.accountFields.old.hidden = !isChange || busy;
+    this.dom.accountFields.pass.hidden = busy;
+    this.dom.accountFields.repeat.hidden = busy || isLogin;
+    this.dom.accountSubmit.hidden = busy;
+    this.dom.accountAlt.hidden = busy || isChange;
+    this.dom.accountCancel.hidden = busy || !this.accountModal.allowClose;
+    this.dom.accountCancel.textContent = offline ? "Продолжить без входа" : "Отмена";
+
+    if (busy) {
+      this.dom.accountKicker.textContent = "ACCOUNT // CLOUD SYNC";
+      this.dom.accountTitle.textContent = "Проверка аккаунта";
+      this.dom.accountText.textContent = "Сверяемся с облаком…";
+      this.dom.accountHint.textContent = "Это займёт пару секунд.";
+    } else {
+      this.dom.accountKicker.textContent = isLogin
+        ? "ACCOUNT // AUTHORIZATION"
+        : isChange
+          ? "ACCOUNT // SECURITY"
+          : "ACCOUNT // CLOUD SYNC";
+      this.dom.accountTitle.textContent = isLogin
+        ? "Вход в аккаунт"
+        : isChange
+          ? "Сменить пароль"
+          : "Пароль аккаунта";
+      this.dom.accountText.textContent = isLogin
+        ? `Аккаунт «${name}» защищён паролем. Введите его, чтобы войти.`
+        : isChange
+          ? "Введите текущий пароль и дважды новый. Пароль сохранится в облаке."
+          : `Для аккаунта «${name}» нужно задать пароль — он сохранится в облаке.`;
+      this.dom.accountPassLabel.textContent = isLogin ? "Пароль" : "Новый пароль";
+      this.dom.accountPass.setAttribute(
+        "autocomplete",
+        isLogin ? "current-password" : "new-password"
+      );
+      this.dom.accountSubmit.textContent = isLogin
+        ? "Войти"
+        : isChange
+          ? "Сменить пароль"
+          : "Сохранить пароль";
+      this.dom.accountHint.textContent = offline
+        ? "Облако сейчас недоступно — можно играть без входа."
+        : "Пароль хранится в облаке в виде хэша, сам пароль никуда не уходит.";
+    }
+
+    this.dom.accountOld.value = "";
+    this.dom.accountPass.value = "";
+    this.dom.accountRepeat.value = "";
+    this.clearAccountError();
+    if (error) this.setAccountError(error);
+
+    const modal = this.dom.accountModal;
+    // если окно только что закрывали, отменяем отложенное скрытие
+    if (this.accountHideTimer) {
+      window.clearTimeout(this.accountHideTimer);
+      this.accountHideTimer = 0;
+    }
+    if (modal.hidden) {
+      modal.hidden = false;
+      requestAnimationFrame(() => modal.classList.add("in"));
+    }
+    if (!busy) window.setTimeout(() => this.focusAccountField(), 80);
+    if (isSet && !busy) this.dom.accountRepeat.setAttribute("autocomplete", "new-password");
+  }
+
+  focusAccountField() {
+    if (!this.accountModal || this.accountModal.busy) return;
+    const target =
+      this.accountModal.mode === "change" ? this.dom.accountOld : this.dom.accountPass;
+    target?.focus();
+  }
+
+  closeAccountModal(force = false) {
+    if (!this.accountModal) return;
+    if (!force && !this.accountModal.allowClose) return;
+    this.accountModal = null;
+    this.pendingPasswordChange = false;
+    const modal = this.dom.accountModal;
+    modal.classList.remove("in");
+    this.accountHideTimer = window.setTimeout(() => {
+      modal.hidden = true;
+      this.accountHideTimer = 0;
+    }, 260);
+    this.clearAccountError();
+  }
+
+  accountAlt() {
+    // выйти из аккаунта можно только выбрав другое имя — иначе пароль
+    // можно было бы обойти, просто закрыв окно
+    this.closeAccountModal(true);
+    this.authUser = "";
+    this.authUnlocked = false;
+    window.setTimeout(() => {
+      this.openNameModal(false, () => {
+        window.setTimeout(() => {
+          if (!this.isAccountUnlocked()) this.openAccountModal("auto");
+        }, 320);
+      });
+    }, 280);
+  }
+
+  setAccountError(text) {
+    this.dom.accountError.textContent = text;
+    this.dom.accountError.classList.add("show");
+  }
+
+  clearAccountError() {
+    this.dom.accountError?.classList.remove("show");
+  }
+
+  async submitAccount() {
+    if (!this.accountModal || this.accountModal.busy) return;
+    const { mode, row } = this.accountModal;
+    const name = getName();
+    if (!name) return;
+
+    const pass = this.dom.accountPass.value;
+    const repeat = this.dom.accountRepeat.value;
+    const old = this.dom.accountOld.value;
+
+    if (mode === "login") {
+      if (!pass) {
+        this.setAccountError("Введите пароль");
+        return;
+      }
+    } else if (mode === "set") {
+      if (!isPasswordValid(pass)) {
+        this.setAccountError(`Пароль: ${PASSWORD_LIMITS.min}–${PASSWORD_LIMITS.max} символов`);
+        return;
+      }
+      if (pass !== repeat) {
+        this.setAccountError("Пароли не совпадают");
+        return;
+      }
+    } else if (mode === "change") {
+      if (row?.passHash && !old) {
+        this.setAccountError("Введите текущий пароль");
+        return;
+      }
+      if (!isPasswordValid(pass)) {
+        this.setAccountError(`Новый пароль: ${PASSWORD_LIMITS.min}–${PASSWORD_LIMITS.max} символов`);
+        return;
+      }
+      if (pass !== repeat) {
+        this.setAccountError("Новые пароли не совпадают");
+        return;
+      }
+    } else {
+      return;
+    }
+
+    this.dom.accountSubmit.disabled = true;
+    try {
+      if (mode === "login") {
+        const res = await this.leaderboard.verifyPassword(name, pass);
+        if (res.ok) {
+          this.unlockAccount(name, true);
+          this.closeAccountModal(true);
+          this.toast("Вход выполнен");
+          return;
+        }
+        if (res.reason === "missing") {
+          this.showAccountModal("set", this.accountModal?.row || row);
+          this.setAccountError("Пароль ещё не задан — задайте его");
+          return;
+        }
+        this.setAccountError(this.accountErrorText(res, "Неверный пароль"));
+        this.allowAccountEscape(res);
+        return;
+      }
+
+      if (mode === "change" && row?.passHash) {
+        const check = await this.leaderboard.verifyPassword(name, old);
+        if (!check.ok) {
+          if (check.reason === "wrong") {
+            this.setAccountError("Текущий пароль неверен");
+          } else {
+            this.setAccountError(this.accountErrorText(check, "Не удалось проверить пароль"));
+            this.allowAccountEscape(check);
+          }
+          return;
+        }
+      }
+
+      const save = await this.leaderboard.savePassword(name, pass);
+      if (!save.ok) {
+        this.setAccountError(this.accountErrorText(save, "Не удалось сохранить пароль"));
+        this.allowAccountEscape(save);
+        return;
+      }
+
+      const wasChange = mode === "change";
+      this.unlockAccount(name, wasChange);
+      this.closeAccountModal(true);
+      this.toast(wasChange ? "Пароль изменён" : "Пароль сохранён");
+    } finally {
+      this.dom.accountSubmit.disabled = false;
+    }
+  }
+
+  accountErrorText(res, fallback) {
+    if (res?.reason === "offline") return "Нет сети — проверьте подключение";
+    if (res?.reason === "off") return "Облако не подключено";
+    if (res?.detail) return `${fallback}: ${res.detail}`;
+    return fallback;
+  }
+
+  allowAccountEscape(res) {
+    if (!this.accountModal) return;
+    if (res?.reason !== "offline" && res?.reason !== "error") return;
+    this.authOffline = true;
+    this.accountModal.offline = true;
+    this.accountModal.allowClose = true;
+    this.dom.accountCancel.hidden = false;
+    this.dom.accountCancel.textContent = "Продолжить без входа";
+    this.dom.accountHint.textContent = "Облако сейчас недоступно — можно играть без входа.";
+  }
+
+  unlockAccount(name, reopenChange = true) {
+    const finishChange = reopenChange && this.pendingPasswordChange;
+    this.authUser = playerKey(name);
+    this.authUnlocked = true;
+    this.authOffline = false;
+    this.pendingPasswordChange = false;
+    if (this.state === "records") this.loadRecords();
+    if (finishChange) {
+      window.setTimeout(() => this.openAccountModal("change"), 320);
+    }
+  }
+
+  requestPasswordChange() {
+    if (!this.leaderboard.enabled) {
+      this.toast("Облако не подключено — пароль не сменить");
+      return;
+    }
+    if (!getName()) {
+      this.openNameModal(true, () => this.requestPasswordChange());
+      return;
+    }
+    if (this.isAccountUnlocked()) {
+      this.openAccountModal("change");
+    } else {
+      this.pendingPasswordChange = true;
+      this.openAccountModal("auto");
+    }
+  }
+
+  /** Метка разработчика: только для olegus202, видна всем игрокам. */
+  async toggleDev(player, next) {
+    if (!this.isDevAccount()) {
+      this.toast("Метку разработчика может ставить только olegus202");
+      return;
+    }
+    if (!player) return;
+    const res = await this.leaderboard.setDev(player, next);
+    if (!res.ok) {
+      this.toast(`Не удалось сохранить метку: ${res.detail || "нет связи с облаком"}`);
+      return;
+    }
+    const entry = (this.recordsData || []).find(
+      (row) => (row.player || playerKey(row.name)) === player
+    );
+    if (entry) entry.dev = next;
+    this.renderRecords();
+    this.toast(next ? "Метка разработчика поставлена" : "Метка разработчика снята");
   }
 
   /* ================================================================ */

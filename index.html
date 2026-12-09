@@ -32,7 +32,7 @@
               <span class="btn-index">01</span><span>Играть</span>
             </button>
             <button class="btn" data-action="records" type="button">
-              <span class="btn-index">02</span><span>Рекорды</span>
+              <span class="btn-index">02</span><span>Лидерборды</span>
             </button>
             <button class="btn" data-action="shop" type="button">
               <span class="btn-index">03</span><span>Магазин</span>
@@ -132,6 +132,15 @@
               <div class="control-touch">Свайпы: влево / вправо / вверх / вниз</div>
             </div>
           </div>
+
+          <div class="settings-group">
+            <div class="group-title"><span>04</span>Аккаунт</div>
+            <p class="settings-note">
+              Позывной: <b data-player-name>—</b>. Пароль хранится в облаке
+              в виде хэша и спрашивается при каждом входе.
+            </p>
+            <button class="btn btn-ghost btn-sm" data-action="change-password" type="button">Сменить пароль</button>
+          </div>
         </div>
 
         <footer class="panel-foot">
@@ -141,13 +150,13 @@
       </div>
     </section>
 
-    <!-- ================= РЕКОРДЫ ================= -->
-    <section class="screen" id="screen-records" aria-label="Рекорды">
+    <!-- ================= ЛИДЕРБОРДЫ ================= -->
+    <section class="screen" id="screen-records" aria-label="Лидерборды">
       <div class="panel records-panel">
         <header class="panel-head">
           <div>
             <span class="panel-kicker">GLOBAL NETWORK // TOP RUNNERS</span>
-            <h2>Рекорды</h2>
+            <h2>Лидерборды</h2>
           </div>
           <div class="panel-head-actions">
             <button class="btn btn-ghost btn-xs" data-action="refresh-records" type="button">Обновить</button>
@@ -269,20 +278,19 @@
         <div class="changelog-version">
           <span class="changelog-version-label">Версия</span>
           <b>1.0.0</b>
-          <span class="changelog-status ready">версия 1.0 готова</span>
         </div>
 
         <div class="changelog-group">
           <div class="changelog-group-title">Добавлено</div>
           <div class="changelog-list">
-            <div class="changelog-item"><b>Ядерная развилка</b> — на 3000 очков появляется красная кнопка: можно запустить удар или продолжить бег. Итог такого забега — ровно 3000 очков.</div>
             <div class="changelog-item"><b>Кибер-полиция</b> — после 5000 очков за игроком вылетают перехватчики.</div>
             <div class="changelog-item"><b>Огневые полигоны</b> — после 6000 очков на дороге появляются мишени, по которым стреляет полиция.</div>
             <div class="changelog-item"><b>Робокопы</b> — после 7000 очков иногда появляются патрули с лазерами.</div>
             <div class="changelog-item"><b>Канализация</b> — после 10000 очков спуск через люк и 4500 очков бега по коллектору с затопленными канавами.</div>
             <div class="changelog-item"><b>Буст-прыжок, щит, магнит и «Монеты ×2»</b> — временные усиления на трассе.</div>
             <div class="changelog-item"><b>Магазин скинов</b> — семь палитр раннера за монеты, у каждой своя особенность на забег.</div>
-            <div class="changelog-item"><b>Онлайн-рекорды</b> — таблица лидеров с позывным: одна строка на игрока, накопленные очки, отдельный рекорд и сортировка по очкам, дистанции, монетам и чипам.</div>
+            <div class="changelog-item"><b>Лидерборды</b> — таблица лидеров с позывным: одна строка на игрока, накопленные очки, отдельный рекорд за забег и сортировка по очкам, дистанции, монетам и чипам.</div>
+            <div class="changelog-item"><b>Пароль аккаунта</b> — хранится в облаке в виде хэша, спрашивается при входе; сменить можно в настройках.</div>
             <div class="changelog-item"><b>Процедурный город</b> — неоновые здания, поезда и погода без внешних ассетов.</div>
           </div>
         </div>
@@ -441,7 +449,7 @@
 
         <div class="panel-actions">
           <button class="btn btn-primary" data-action="restart" type="button">Ещё раз</button>
-          <button class="btn" data-action="records" type="button">Рекорды</button>
+          <button class="btn" data-action="records" type="button">Лидерборды</button>
           <button class="btn" data-action="shop" type="button">Магазин</button>
           <button class="btn btn-ghost" data-action="to-menu" type="button">В меню</button>
         </div>
@@ -475,11 +483,48 @@
           <span class="name-count"><b id="name-count">0</b>/16</span>
         </div>
         <div class="name-error" id="name-error">Нужно 2–16 символов</div>
-        <div class="name-hint">Имя видно другим игрокам. Сменить можно в разделе «Рекорды».</div>
+        <div class="name-hint">Имя видно другим игрокам. Сменить можно в разделе «Лидерборды».</div>
 
         <div class="panel-actions">
           <button class="btn btn-primary" id="name-save" data-action="save-name" type="button" disabled>Продолжить</button>
           <button class="btn btn-ghost" id="name-cancel" data-action="close-name" type="button">Отмена</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= ПАРОЛЬ АККАУНТА ================= -->
+    <div class="modal" id="account-modal" hidden>
+      <div class="panel compact account-panel" role="dialog" aria-modal="true" aria-labelledby="account-title">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker" id="account-kicker">ACCOUNT // CLOUD SYNC</span>
+            <h2 id="account-title">Вход в аккаунт</h2>
+          </div>
+          <div class="panel-mark">◈</div>
+        </header>
+
+        <p class="panel-text" id="account-text">Аккаунт защищён паролем.</p>
+
+        <label class="account-field" data-field="old" hidden>
+          <span>Текущий пароль</span>
+          <input id="account-old" type="password" maxlength="64" autocomplete="current-password" />
+        </label>
+        <label class="account-field" data-field="pass">
+          <span id="account-pass-label">Пароль</span>
+          <input id="account-pass" type="password" maxlength="64" autocomplete="current-password" />
+        </label>
+        <label class="account-field" data-field="repeat" hidden>
+          <span>Повторите пароль</span>
+          <input id="account-repeat" type="password" maxlength="64" autocomplete="new-password" />
+        </label>
+
+        <div class="name-error" id="account-error">Неверный пароль</div>
+        <div class="name-hint" id="account-hint">Пароль хранится в облаке в виде хэша.</div>
+
+        <div class="panel-actions">
+          <button class="btn btn-primary" id="account-submit" data-action="account-submit" type="button">Войти</button>
+          <button class="btn btn-ghost" id="account-alt" data-action="account-alt" type="button">Другое имя</button>
+          <button class="btn btn-ghost" id="account-cancel" data-action="account-cancel" type="button" hidden>Отмена</button>
         </div>
       </div>
     </div>

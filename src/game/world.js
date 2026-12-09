@@ -821,7 +821,10 @@ export class World {
     this.nextTargetZone = Infinity;
     this.robocopsEnabled = false;
     this.nextRobocopZone = Infinity;
-    this.sewerMode = false;
+    // прошлый забег мог оборваться в коллекторе: без этого улица оставалась
+    // скрытой, новый забег начинался прямо в тоннеле, и перехода на 10000
+    // очков просто не было видно. Сбрасываем и видимость, и свет/туман.
+    this.setSewerMode(false);
     this.exitHoleOpen = false;
     this.targetGapScale = 1;
     this.barrierHistory = [[], [], []];

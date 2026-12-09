@@ -276,6 +276,8 @@ export class GameScene {
     this.manholeLid.rotation.x = -Math.PI / 2;
     this.ceilingHatch.visible = false;
     this.exitLadder.visible = false;
+    // если забег закончился под землёй, дождь был выключен — на улице он нужен
+    this.rain.setEnabled(this.app.settings.get("quality") === "high");
     this.nuke.reset();
     this.runner.boost = false;
     this.runner.setShield(false);

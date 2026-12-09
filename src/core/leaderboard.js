@@ -1,4 +1,5 @@
 import { LEADERBOARD_CONFIG } from "../config.js";
+import { createSalt, hashPassword } from "./password.js";
 
 /**
  * Онлайн-таблица рекордов для статической игры (GitHub Pages).
@@ -88,6 +89,9 @@ function normalizeEntry(raw) {
     // монеты — накопленное в аккаунте, чипы — лучший результат за забег
     coins: clampInt(raw.coins ?? legacyRunChips, 0, 99999999),
     chips: clampInt(raw.chips ?? legacyRunChips, 0, 999999),
+    // метка разработчика живёт в отдельном узле, но старые строки могли
+    // сохранить её и рядом — читаем оба варианта
+    dev: Boolean(raw.dev || raw.isDev),
     ts: Number(raw.ts) || 0,
   };
 }
@@ -139,6 +143,7 @@ function mergeEntries(a, b) {
     distance: Math.max(a.distance, b.distance),
     coins: Math.max(a.coins, b.coins),
     chips: Math.max(a.chips, b.chips),
+    dev: Boolean(a.dev || b.dev),
     ts: Math.max(a.ts || 0, b.ts || 0),
   };
 }
@@ -225,6 +230,17 @@ async function fetchJSON(url, options = {}) {
   }
 }
 
+/** Единый формат ошибки для экранов: сеть, правила или недоступный сервис. */
+function failure(error) {
+  const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+  return {
+    ok: false,
+    reason: offline ? "offline" : "error",
+    detail: offline ? "браузер сообщает об отсутствии сети" : describeError(error),
+    error,
+  };
+}
+
 function objectToList(data) {
   if (!data) return [];
   const values = Array.isArray(data) ? data : Object.values(data);
@@ -269,11 +285,55 @@ class FirebaseBackend {
   }
 
   async submit(entry) {
+    // PATCH, а не PUT: у строки есть поля аккаунта (пароль, метка
+    // разработчика), которые отправка результата не должна затирать
     await fetchJSON(this.scoreURL(entry.name), {
-      method: "PUT",
+      method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(entry),
     });
+  }
+
+  /* --- аккаунт: пароль и метка разработчика --- */
+
+  accountURL(name) {
+    return `${this.url}/accounts/${encodeURIComponent(playerKey(name))}.json`;
+  }
+
+  async account(name) {
+    const data = await fetchJSON(this.accountURL(name));
+    if (!data || typeof data !== "object") return null;
+    return {
+      passHash: String(data.passHash || ""),
+      passSalt: String(data.passSalt || ""),
+      dev: Boolean(data.dev),
+    };
+  }
+
+  async savePassword(name, passHash, passSalt) {
+    await fetchJSON(this.accountURL(name), {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ passHash, passSalt }),
+    });
+  }
+
+  async setDev(name, dev) {
+    await fetchJSON(this.accountURL(name), {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dev: Boolean(dev) }),
+    });
+  }
+
+  async devFlags() {
+    const data = await fetchJSON(`${this.url}/accounts.json`);
+    const map = new Map();
+    if (!data || typeof data !== "object") return map;
+    for (const [key, row] of Object.entries(data)) {
+      if (row && row.dev) map.set(key, true);
+    }
+    return map;
   }
 }
 
@@ -320,6 +380,55 @@ class SupabaseBackend {
       }),
     });
   }
+
+  /* --- аккаунт: пароль и метка разработчика --- */
+
+  async account(name) {
+    const key = encodeURIComponent(playerKey(name));
+    const query = `select=pass_hash,pass_salt,dev&player=eq.${key}&limit=1`;
+    const data = await fetchJSON(`${this.url}/rest/v1/accounts?${query}`, { headers: this.headers });
+    if (!Array.isArray(data) || !data.length) return null;
+    return {
+      passHash: String(data[0].pass_hash || ""),
+      passSalt: String(data[0].pass_salt || ""),
+      dev: Boolean(data[0].dev),
+    };
+  }
+
+  /**
+   * merge-duplicates обновляет только переданные колонки, поэтому смена
+   * пароля не сбрасывает метку разработчика (и наоборот).
+   */
+  accountUpsert(body) {
+    return fetchJSON(`${this.url}/rest/v1/accounts`, {
+      method: "POST",
+      headers: { ...this.headers, Prefer: "return=minimal,resolution=merge-duplicates" },
+      body: JSON.stringify({ player: body.player, ...body }),
+    });
+  }
+
+  async savePassword(name, passHash, passSalt) {
+    await this.accountUpsert({
+      player: playerKey(name),
+      pass_hash: passHash,
+      pass_salt: passSalt,
+    });
+  }
+
+  async setDev(name, dev) {
+    await this.accountUpsert({ player: playerKey(name), dev: Boolean(dev) });
+  }
+
+  async devFlags() {
+    const query = "select=player,dev&dev=is.true&limit=1000";
+    const data = await fetchJSON(`${this.url}/rest/v1/accounts?${query}`, { headers: this.headers });
+    const map = new Map();
+    if (!Array.isArray(data)) return map;
+    for (const row of data) {
+      if (row && row.player) map.set(String(row.player), true);
+    }
+    return map;
+  }
 }
 
 function normalizeFirebaseURL(raw) {
@@ -364,6 +473,62 @@ export class Leaderboard {
   /** Хост базы, к которому игра обращается — нужен для диагностики. */
   get endpoint() {
     return this.backend ? hostOf(this.backend.url) : "";
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Аккаунт: пароль и метка разработчика                              */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * Строка аккаунта в облаке: { passHash, passSalt, dev } или null.
+   * Пароль никуда не отправляется — только соль и хэш.
+   */
+  async account(name) {
+    if (!this.backend) return { ok: false, reason: "off" };
+    try {
+      return { ok: true, row: await this.backend.account(name) };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
+  async verifyPassword(name, password) {
+    const res = await this.account(name);
+    if (!res.ok) return res;
+    if (!res.row || !res.row.passHash) return { ok: false, reason: "missing" };
+    const hash = hashPassword(password, res.row.passSalt || "");
+    return hash === res.row.passHash ? { ok: true } : { ok: false, reason: "wrong" };
+  }
+
+  async savePassword(name, password) {
+    if (!this.backend) return { ok: false, reason: "off" };
+    const salt = createSalt();
+    try {
+      await this.backend.savePassword(name, hashPassword(password, salt), salt);
+      return { ok: true };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
+  async setDev(name, dev) {
+    if (!this.backend) return { ok: false, reason: "off" };
+    try {
+      await this.backend.setDev(name, Boolean(dev));
+      return { ok: true };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
+  /** Map<playerKey, true> для отмеченных разработчиков. */
+  async devFlags() {
+    if (!this.backend) return new Map();
+    try {
+      return await this.backend.devFlags();
+    } catch {
+      return new Map();
+    }
   }
 
   readLocal(field = "score") {
@@ -426,8 +591,16 @@ export class Leaderboard {
    * забег: локальные достижения «догоняются» при первой же удачной
    * отправке. Свою строку можно только улучшить по любому из полей.
    */
-  async submit({ name, score, distance, coins, chips }) {
-    const clean = normalizeEntry({ name, score, distance, coins, chips, ts: Date.now() });
+  async submit({ name, score, record, distance, coins, chips }) {
+    const clean = normalizeEntry({
+      name,
+      score,
+      record,
+      distance,
+      coins,
+      chips,
+      ts: Date.now(),
+    });
     if (!clean) return { ok: false, reason: "invalid" };
 
     this.addLocal(clean);
@@ -441,12 +614,21 @@ export class Leaderboard {
     }
 
     const merged = mergeEntries(current, clean);
+    // до этой версии в колонку «Рекорд» уходили накопленные очки, поэтому
+    // у старых строк record совпадает с score. При первой же отправке
+    // заменяем его настоящим рекордом за забег из профиля.
+    if (current && current.score > 0 && current.record === current.score) {
+      merged.record = Math.min(clean.record, clean.score);
+    }
     if (current && sameNumbers(current, merged)) {
       return { ok: true, skipped: true, row: merged };
     }
 
     try {
-      await this.backend.submit(merged);
+      // метка разработчика живёт в accounts: в таблицу очков её не пишем
+      const payload = { ...merged };
+      delete payload.dev;
+      await this.backend.submit(payload);
       return { ok: true, row: merged };
     } catch (error) {
       const offline = typeof navigator !== "undefined" && navigator.onLine === false;

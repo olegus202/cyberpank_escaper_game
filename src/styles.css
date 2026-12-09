@@ -401,6 +401,12 @@ kbd {
 }
 .group-title span { color: var(--magenta); font-size: 8px; }
 .group-title::after { content: ""; flex: 1; height: 1px; background: rgba(77, 243, 255, 0.12); }
+.settings-note {
+  margin: 0; font-size: 12px; line-height: 1.65; letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.settings-note b { color: var(--cyan); font-weight: 600; }
+.settings-group .btn { align-self: flex-start; }
 
 .setting-row {
   display: grid; grid-template-columns: 120px 1fr 52px; align-items: center; gap: 14px;
@@ -999,6 +1005,18 @@ input[type="range"]::-moz-range-thumb {
 .records-row.rank-2 .records-rank { color: #d8e6ff; text-shadow: 0 0 12px rgba(216, 230, 255, 0.8); }
 .records-row.rank-3 .records-rank { color: #ff9d5c; text-shadow: 0 0 12px rgba(255, 157, 92, 0.8); }
 .records-player { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.records-name-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.dev-badge { flex: 0 0 auto; font-size: 12px; line-height: 1; filter: drop-shadow(0 0 6px rgba(255, 207, 77, 0.45)); }
+.dev-toggle {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0; font-size: 13px; line-height: 1;
+  color: var(--text); cursor: pointer;
+  background: rgba(4, 6, 16, 0.72);
+  border: 1px solid rgba(53, 255, 208, 0.24);
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.dev-toggle:hover { border-color: var(--green); box-shadow: 0 0 12px rgba(53, 255, 208, 0.25); }
+.dev-toggle.is-on { border-color: rgba(53, 255, 208, 0.6); box-shadow: inset 0 0 10px rgba(53, 255, 208, 0.16); }
 .records-player b {
   font-weight: 600; font-size: 14px; letter-spacing: 0.05em; color: var(--text);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -1118,8 +1136,8 @@ input[type="range"]::-moz-range-thumb {
 .changelog-version {
   display: flex; align-items: center; gap: 10px;
   margin-top: 16px; padding: 10px 14px;
-  border: 1px solid rgba(255, 207, 77, 0.22);
-  background: linear-gradient(100deg, rgba(255, 207, 77, 0.08), rgba(4, 5, 14, 0.5));
+  border: 1px solid rgba(53, 255, 208, 0.24);
+  background: linear-gradient(100deg, rgba(53, 255, 208, 0.08), rgba(4, 5, 14, 0.5));
 }
 .changelog-version-label {
   font-family: var(--font-display); font-size: 8px; letter-spacing: 0.22em;
@@ -1127,7 +1145,7 @@ input[type="range"]::-moz-range-thumb {
 }
 .changelog-version b {
   font-family: var(--font-display); font-size: 18px; font-weight: 700;
-  color: var(--amber); text-shadow: 0 0 14px rgba(255, 207, 77, 0.5);
+  color: var(--green); text-shadow: 0 0 14px rgba(53, 255, 208, 0.45);
 }
 .changelog-status {
   font-family: var(--font-display); font-size: 8px; letter-spacing: 0.22em;
@@ -1229,6 +1247,31 @@ input[type="range"]::-moz-range-thumb {
   transition: opacity 0.2s;
 }
 .name-error.show { height: auto; margin-top: 8px; opacity: 1; }
+
+/* ---------- account modal (пароль) ---------- */
+.account-panel { width: min(520px, 100%); }
+.account-field { display: grid; gap: 6px; margin-top: 12px; }
+.account-field[hidden] { display: none; }
+.account-field > span {
+  font-family: var(--font-display); font-size: 8px; letter-spacing: 0.2em;
+  text-transform: uppercase; color: var(--muted);
+}
+.account-field input {
+  width: 100%; padding: 13px 16px;
+  font-family: var(--font-display); font-size: 16px; letter-spacing: 0.08em;
+  color: #fff;
+  background: rgba(4, 6, 16, 0.88);
+  border: 1px solid rgba(77, 243, 255, 0.3);
+  border-radius: 0;
+  outline: none;
+  transition: border-color 0.2s, box-shadow 0.2s;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.account-field input:focus {
+  border-color: var(--cyan);
+  box-shadow: 0 0 24px rgba(77, 243, 255, 0.22), inset 0 0 18px rgba(77, 243, 255, 0.06);
+}
 
 
 /* ===========================================================
@@ -1365,6 +1408,8 @@ input[type="range"]::-moz-range-thumb {
   .records-cell.active { font-size: 12.5px; }
   .records-status { font-size: 7px; letter-spacing: 0.16em; }
   .records-sort { gap: 6px; }
+  .dev-toggle { width: 28px; height: 28px; font-size: 15px; }
+  .records-name-row { gap: 5px; }
   .btn-xs { padding: 10px 12px; font-size: 9px; min-height: 36px; }
   .panel-head-actions .btn-xs { min-height: 40px; }
   .panel-head-actions { gap: 6px; }
