@@ -1,0 +1,345 @@
+/**
+ * Контент, который разработчики правят прямо из игры: лист обновлений и
+ * кастомные скины. Объекты хранятся в облаке (узел `content` в Firebase или
+ * таблица `content` в Supabase), поэтому правки видны всем игрокам.
+ *
+ * Здесь же живёт вся защита от «мусора»: ограничения длины, проверка цветов
+ * и чисел. Игра доверяет только нормализованным данным.
+ */
+
+import { SKIN_BASE_HEX } from "../graphics/skins.js";
+
+/* ------------------------------------------------------------------ */
+/*  Цвета                                                              */
+/* ------------------------------------------------------------------ */
+
+const HEX_RE = /^#[0-9a-f]{6}$/i;
+
+/** Приводит цвет к `#rrggbb`. Число — это 0xRRGGBB из палитры скина. */
+export function normalizeHex(value, fallback = "") {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return intToHex(value);
+  }
+  const raw = String(value ?? "").trim();
+  if (HEX_RE.test(raw)) return raw.toLowerCase();
+  if (/^[0-9a-f]{6}$/i.test(raw)) return `#${raw.toLowerCase()}`;
+  return fallback;
+}
+
+/** `#rrggbb` → число для THREE.Color. */
+export function hexToInt(value, fallback = 0) {
+  const hex = normalizeHex(value, "");
+  if (!hex) return fallback;
+  return parseInt(hex.slice(1), 16);
+}
+
+/** Число (или `#rrggbb`) → `#rrggbb` для палитры магазина. */
+export function intToHex(value) {
+  if (typeof value === "string") {
+    const hex = normalizeHex(value, "");
+    if (hex) return hex;
+  }
+  const n = Math.min(0xffffff, Math.max(0, Math.round(Number(value) || 0)));
+  return `#${n.toString(16).padStart(6, "0")}`;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Лист обновлений                                                    */
+/* ------------------------------------------------------------------ */
+
+export const DEFAULT_ITEM_BG = "#04050e";
+export const DEFAULT_ITEM_COLOR = "#eaf7ff";
+export const DEFAULT_VERSION_BG = "#04100e";
+export const DEFAULT_VERSION_COLOR = "#35ffb0";
+
+const MAX_ITEMS = 40;
+const MAX_TITLE = 60;
+const MAX_TEXT = 400;
+const MAX_VERSION_LABEL = 24;
+const MAX_VERSION_VALUE = 32;
+
+export const DEFAULT_CHANGELOG = {
+  version: {
+    label: "Версия",
+    value: "1.0.0",
+    bg: DEFAULT_VERSION_BG,
+    color: DEFAULT_VERSION_COLOR,
+  },
+  items: [
+    {
+      title: "Кибер-полиция",
+      text: "после 5000 очков за игроком вылетают перехватчики.",
+    },
+    {
+      title: "Огневые полигоны",
+      text: "после 6000 очков на дороге появляются мишени, по которым стреляет полиция.",
+    },
+    {
+      title: "Робокопы",
+      text: "после 7000 очков иногда появляются патрули с лазерами.",
+    },
+    {
+      title: "Канализация",
+      text: "после 10000 очков спуск через люк и 4500 очков бега по коллектору с затопленными канавами.",
+    },
+    {
+      title: "Буст-прыжок, щит, магнит и «Монеты ×2»",
+      text: "временные усиления на трассе.",
+    },
+    {
+      title: "Магазин скинов",
+      text: "палитры раннера за монеты, у каждой своя особенность на забег.",
+    },
+    {
+      title: "Лидерборды",
+      text: "таблица лидеров с позывным: одна строка на игрока, накопленные очки, отдельный рекорд за забег и сортировка по очкам, дистанции, монетам и чипам.",
+    },
+    {
+      title: "Пароль аккаунта",
+      text: "хранится в облаке в виде хэша, спрашивается при входе; сменить можно в настройках.",
+    },
+    {
+      title: "Процедурный город",
+      text: "неоновые здания, поезда и погода без внешних ассетов.",
+    },
+  ].map((item) => ({
+    ...item,
+    bg: DEFAULT_ITEM_BG,
+    color: DEFAULT_ITEM_COLOR,
+  })),
+};
+
+function cleanText(value, fallback, max) {
+  const text = String(value ?? "")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+    .trim();
+  return (text || fallback).slice(0, max);
+}
+
+/** Проверка и подстановка значений листа обновлений. */
+export function normalizeChangelog(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const version = src.version && typeof src.version === "object" ? src.version : {};
+
+  // Firebase может вернуть массив как объект с числовыми ключами,
+  // поэтому плитки читаем через Object.values и из массива, и из объекта.
+  const rawItems =
+    Array.isArray(src.items) || (src.items && typeof src.items === "object")
+      ? Object.values(src.items)
+      : src.empty === true
+        ? []
+        : null;
+
+  const items = rawItems
+    ? rawItems.slice(0, MAX_ITEMS).map((item) => {
+        const row = item && typeof item === "object" ? item : {};
+        return {
+          title: cleanText(row.title, "", MAX_TITLE),
+          // длинный текст обрезаем, но не теряем переносы строк
+          text: String(row.text ?? "")
+            .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+            .trim()
+            .slice(0, MAX_TEXT),
+          bg: normalizeHex(row.bg, DEFAULT_ITEM_BG),
+          color: normalizeHex(row.color, DEFAULT_ITEM_COLOR),
+        };
+      })
+    : DEFAULT_CHANGELOG.items.map((item) => ({ ...item }));
+
+  const data = {
+    version: {
+      label: cleanText(
+        version.label,
+        DEFAULT_CHANGELOG.version.label,
+        MAX_VERSION_LABEL
+      ),
+      value: cleanText(
+        version.value,
+        DEFAULT_CHANGELOG.version.value,
+        MAX_VERSION_VALUE
+      ),
+      bg: normalizeHex(version.bg, DEFAULT_CHANGELOG.version.bg),
+      color: normalizeHex(version.color, DEFAULT_CHANGELOG.version.color),
+    },
+    items,
+  };
+  // Firebase не хранит пустые массивы: флаг не даёт списку откатиться
+  // к встроенным плиткам после удаления всех строк.
+  if (!items.length) data.empty = true;
+  return data;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Кастомные скины                                                    */
+/* ------------------------------------------------------------------ */
+
+const MAX_CUSTOM_SKINS = 20;
+const MAX_SKIN_NAME = 20;
+const MAX_SKIN_TEXT = 200;
+const MAX_SKIN_CODE = 4000;
+
+/** Ключи палитры, которые можно менять в редакторе. */
+export const SKIN_PALETTE_KEYS = [
+  "jacket",
+  "jacketDark",
+  "pants",
+  "skin",
+  "hair",
+  "metal",
+  "magenta",
+  "cyan",
+  "violet",
+  "visor",
+  "sole",
+];
+
+export const SKIN_PALETTE_LABELS = {
+  jacket: "Куртка",
+  jacketDark: "Тень куртки",
+  pants: "Штаны",
+  skin: "Кожа",
+  hair: "Волосы",
+  metal: "Металл",
+  magenta: "Неон 1",
+  cyan: "Неон 2",
+  violet: "Неон 3",
+  visor: "Визор",
+  sole: "Подошва",
+};
+
+/**
+ * Способности скина — те же числа, что читает applySkinFx() в забеге.
+ * Нейтральные значения не меняют базовые правила игры.
+ */
+export const SKIN_FX_DEFS = [
+  { key: "powerScale", label: "Магнит и Монеты ×2", min: 0.25, max: 5, step: 0.05, def: 1 },
+  { key: "boostScale", label: "Буст-прыжок", min: 0.25, max: 5, step: 0.05, def: 1 },
+  { key: "policeShift", label: "Полиция, очки", min: -5000, max: 5000, step: 100, def: 0 },
+  { key: "shieldGapScale", label: "Щиты, интервал", min: 0.25, max: 5, step: 0.05, def: 1 },
+  {
+    key: "hazardShift",
+    label: "Полигоны/робокопы, очки",
+    min: -5000,
+    max: 5000,
+    step: 100,
+    def: 0,
+  },
+  { key: "sewerShift", label: "Канализация, очки", min: -4000, max: 4000, step: 100, def: 0 },
+  { key: "targetGapScale", label: "Мишени, интервал", min: 0.25, max: 10, step: 0.05, def: 1 },
+  {
+    key: "targetDodge",
+    label: "Уклонение от выстрелов",
+    min: 0,
+    max: 1,
+    step: 0.05,
+    def: 0,
+  },
+];
+
+function num(value, min, max, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n * 1000) / 1000));
+}
+
+export function generateSkinId() {
+  return `custom-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+/** Нейтральный скин для формы «Новый скин». */
+export function defaultSkinDraft() {
+  return {
+    id: "",
+    name: "Новый скин",
+    price: 0,
+    desc: "",
+    perk: "",
+    palette: Object.fromEntries(
+      SKIN_PALETTE_KEYS.map((key) => [key, hexToInt(SKIN_BASE_HEX[key])])
+    ),
+    fx: Object.fromEntries(SKIN_FX_DEFS.map((def) => [def.key, def.def])),
+    code: "",
+  };
+}
+
+/**
+ * Один кастомный скин. `existingIds` не даёт двум скинам получить один id.
+ * Возвращает null, если название не проходит проверку.
+ */
+export function normalizeCustomSkin(raw, existingIds = new Set()) {
+  if (!raw || typeof raw !== "object") return null;
+
+  const name = cleanText(raw.name, "", MAX_SKIN_NAME).trim();
+  if (name.length < 2) return null;
+
+  let id = String(raw.id || "").trim().toLowerCase();
+  if (!/^custom-[a-z0-9-]{3,24}$/.test(id) || existingIds.has(id)) {
+    id = generateSkinId();
+    while (existingIds.has(id)) id = generateSkinId();
+  }
+
+  const sourcePalette =
+    raw.palette && typeof raw.palette === "object" ? raw.palette : {};
+  const palette = {};
+  for (const key of SKIN_PALETTE_KEYS) {
+    palette[key] = hexToInt(
+      normalizeHex(sourcePalette[key], SKIN_BASE_HEX[key]),
+      hexToInt(SKIN_BASE_HEX[key])
+    );
+  }
+
+  const sourceFx = raw.fx && typeof raw.fx === "object" ? raw.fx : {};
+  const fx = {};
+  for (const def of SKIN_FX_DEFS) {
+    fx[def.key] = num(sourceFx[def.key], def.min, def.max, def.def);
+  }
+
+  return {
+    id,
+    name,
+    price: Math.round(num(raw.price, 0, 999999, 0)),
+    desc: cleanText(raw.desc, "Кастомный скин.", MAX_SKIN_TEXT),
+    perk: cleanText(raw.perk, "Без особенностей.", MAX_SKIN_TEXT),
+    palette,
+    swatch: [
+      intToHex(palette.jacket),
+      intToHex(palette.magenta),
+      intToHex(palette.cyan),
+    ],
+    fx,
+    code: String(raw.code ?? "")
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+      .slice(0, MAX_SKIN_CODE),
+    custom: true,
+  };
+}
+
+/** Список кастомных скинов из облака. */
+export function normalizeCustomSkins(raw) {
+  // Firebase может вернуть массив как объект с числовыми ключами
+  // ({"0": {...}, "1": {...}}), поэтому принимаем обе формы.
+  let source = [];
+  if (Array.isArray(raw)) {
+    source = raw;
+  } else if (raw && typeof raw === "object") {
+    if (Array.isArray(raw.skins)) {
+      source = raw.skins;
+    } else {
+      const values = Object.values(raw);
+      if (values.every((item) => item && typeof item === "object" && "name" in item)) {
+        source = values;
+      }
+    }
+  }
+
+  const seen = new Set();
+  const list = [];
+  for (const item of source) {
+    const skin = normalizeCustomSkin(item, seen);
+    if (!skin) continue;
+    seen.add(skin.id);
+    list.push(skin);
+    if (list.length >= MAX_CUSTOM_SKINS) break;
+  }
+  return list;
+}

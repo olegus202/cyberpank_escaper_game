@@ -242,6 +242,12 @@ function failure(error) {
   };
 }
 
+/** Ключ контента уходит в URL — пропускаем только безопасный алфавит. */
+function contentKey(raw) {
+  const key = String(raw ?? "").trim().toLowerCase();
+  return /^[a-z0-9_-]{1,24}$/.test(key) ? key : "";
+}
+
 function objectToList(data) {
   if (!data) return [];
   const values = Array.isArray(data) ? data : Object.values(data);
@@ -336,6 +342,24 @@ class FirebaseBackend {
     }
     return map;
   }
+
+  /* --- контент: обновления и кастомные скины --- */
+
+  contentURL(key) {
+    return `${this.url}/content/${encodeURIComponent(key)}.json`;
+  }
+
+  async content(key) {
+    return fetchJSON(this.contentURL(key));
+  }
+
+  async setContent(key, value) {
+    await fetchJSON(this.contentURL(key), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(value),
+    });
+  }
 }
 
 class SupabaseBackend {
@@ -429,6 +453,25 @@ class SupabaseBackend {
       if (row && row.player) map.set(String(row.player), true);
     }
     return map;
+  }
+
+  /* --- контент: обновления и кастомные скины --- */
+
+  async content(key) {
+    const query = `select=value&key=eq.${encodeURIComponent(key)}&limit=1`;
+    const data = await fetchJSON(`${this.url}/rest/v1/content?${query}`, {
+      headers: this.headers,
+    });
+    if (!Array.isArray(data) || !data.length) return null;
+    return data[0].value ?? null;
+  }
+
+  async setContent(key, value) {
+    await fetchJSON(`${this.url}/rest/v1/content`, {
+      method: "POST",
+      headers: { ...this.headers, Prefer: "return=minimal,resolution=merge-duplicates" },
+      body: JSON.stringify({ key, value, updated_at: new Date().toISOString() }),
+    });
   }
 }
 
@@ -529,6 +572,39 @@ export class Leaderboard {
       return await this.backend.devFlags();
     } catch {
       return new Map();
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Контент: лист обновлений и кастомные скины                        */
+  /* ------------------------------------------------------------------ */
+
+  /** Читает объект контента (`changelog`, `skins`) из облака. */
+  async content(key) {
+    const clean = contentKey(key);
+    if (!clean) return { ok: false, reason: "invalid" };
+    if (!this.backend) return { ok: false, reason: "off" };
+    try {
+      return { ok: true, value: await this.backend.content(clean) };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
+  /**
+   * Записывает объект контента. Права проверяются в интерфейсе (кнопки
+   * видны только разработчикам); правила облака остаются открытыми, как и
+   * у таблицы рекордов.
+   */
+  async setContent(key, value) {
+    const clean = contentKey(key);
+    if (!clean) return { ok: false, reason: "invalid" };
+    if (!this.backend) return { ok: false, reason: "off" };
+    try {
+      await this.backend.setContent(clean, value);
+      return { ok: true };
+    } catch (error) {
+      return failure(error);
     }
   }
 

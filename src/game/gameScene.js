@@ -333,6 +333,57 @@ export class GameScene {
     // мишени ставятся реже, а часть выстрелов проходит сквозь призрак
     this.world.targetGapScale = fx.targetGapScale || 1;
     this.dodgeChance = fx.targetDodge || 0;
+
+    // «специальный кусок кода» кастомного скина: компилируем один раз за
+    // забег и вызываем каждый кадр. Код пишет только разработчик, поэтому
+    // это осознанный eval-хук, а не пользовательский ввод.
+    this.customSkin = skin;
+    this.customCode = null;
+    this.customCodeErrors = 0;
+    if (typeof skin.code === "string" && skin.code.trim()) {
+      try {
+        this.customCode = new Function("api", `"use strict";\n${skin.code}`);
+      } catch (error) {
+        console.warn("[skin code] ошибка компиляции", error);
+        this.app.toast?.(`Код скина: ${error.message || "синтаксическая ошибка"}`);
+      }
+    }
+  }
+
+  /**
+   * Вызов кода кастомного скина. API намеренно простой: разработчику нужны
+   * скорость, полоса, счёт и доступ к сцене, а не весь модуль игры.
+   */
+  runCustomSkinCode(dt) {
+    if (!this.customCode || this.phase !== "running") return;
+    const stats = this.getStats();
+    const api = {
+      game: this,
+      app: this.app,
+      world: this.world,
+      player: this.player,
+      runner: this.runner,
+      skin: this.customSkin,
+      fx: this.customSkin?.fx || {},
+      dt,
+      time: this.time,
+      speed: this.speed,
+      score: stats.score,
+      distance: stats.distance,
+      coins: stats.coins,
+      lane: this.player.lane,
+      phase: this.phase,
+      sewer: Boolean(this.world.sewerMode),
+      toast: (text) => this.app.toast(String(text ?? "").slice(0, 80)),
+    };
+    try {
+      this.customCode(api);
+    } catch (error) {
+      this.customCodeErrors = (this.customCodeErrors || 0) + 1;
+      console.warn("[skin code] ошибка выполнения", error);
+      if (this.customCodeErrors === 1) this.app.toast("Код скина: ошибка выполнения");
+      if (this.customCodeErrors >= 3) this.customCode = null;
+    }
   }
 
   /* ---------------------------------------------------------------- */
@@ -524,6 +575,7 @@ export class GameScene {
   /* ---------------------------------------------------------------- */
   update(dt) {
     this.time += dt;
+    this.runCustomSkinCode(dt);
 
     if (this.phase === "running") {
       this.elapsed += dt;

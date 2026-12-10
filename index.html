@@ -233,7 +233,10 @@
             <span class="panel-kicker">WARDROBE // SKIN MARKET</span>
             <h2>Магазин скинов</h2>
           </div>
-          <div class="panel-mark">◈</div>
+          <div class="panel-head-actions">
+            <button class="btn btn-ghost btn-xs" id="skin-editor-open" data-action="edit-skins" type="button" hidden>Редактор скинов</button>
+            <div class="panel-mark">◈</div>
+          </div>
         </header>
 
         <div class="shop-balance">
@@ -269,30 +272,23 @@
       <div class="panel changelog-panel">
         <header class="panel-head">
           <div>
-            <span class="panel-kicker">SYSTEM LOG // VERSION 1.0</span>
+            <span class="panel-kicker" id="changelog-kicker">SYSTEM LOG // VERSION 1.0</span>
             <h2>Лист изменений</h2>
           </div>
-          <div class="panel-mark">◈</div>
+          <div class="panel-head-actions">
+            <button class="btn btn-ghost btn-xs" id="changelog-edit" data-action="edit-changelog" type="button" hidden>Редактировать</button>
+            <div class="panel-mark">◈</div>
+          </div>
         </header>
 
-        <div class="changelog-version">
-          <span class="changelog-version-label">Версия</span>
-          <b>1.0.0</b>
+        <div class="changelog-version" id="changelog-version">
+          <span class="changelog-version-label" id="changelog-version-label">Версия</span>
+          <b id="changelog-version-value">1.0.0</b>
         </div>
 
         <div class="changelog-group">
           <div class="changelog-group-title">Добавлено</div>
-          <div class="changelog-list">
-            <div class="changelog-item"><b>Кибер-полиция</b> — после 5000 очков за игроком вылетают перехватчики.</div>
-            <div class="changelog-item"><b>Огневые полигоны</b> — после 6000 очков на дороге появляются мишени, по которым стреляет полиция.</div>
-            <div class="changelog-item"><b>Робокопы</b> — после 7000 очков иногда появляются патрули с лазерами.</div>
-            <div class="changelog-item"><b>Канализация</b> — после 10000 очков спуск через люк и 4500 очков бега по коллектору с затопленными канавами.</div>
-            <div class="changelog-item"><b>Буст-прыжок, щит, магнит и «Монеты ×2»</b> — временные усиления на трассе.</div>
-            <div class="changelog-item"><b>Магазин скинов</b> — семь палитр раннера за монеты, у каждой своя особенность на забег.</div>
-            <div class="changelog-item"><b>Лидерборды</b> — таблица лидеров с позывным: одна строка на игрока, накопленные очки, отдельный рекорд за забег и сортировка по очкам, дистанции, монетам и чипам.</div>
-            <div class="changelog-item"><b>Пароль аккаунта</b> — хранится в облаке в виде хэша, спрашивается при входе; сменить можно в настройках.</div>
-            <div class="changelog-item"><b>Процедурный город</b> — неоновые здания, поезда и погода без внешних ассетов.</div>
-          </div>
+          <div class="changelog-list" id="changelog-list"></div>
         </div>
 
         <footer class="panel-foot">
@@ -543,6 +539,77 @@
           <button class="btn btn-primary" id="account-submit" data-action="account-submit" type="button">Войти</button>
           <button class="btn btn-ghost" id="account-alt" data-action="account-alt" type="button">Другое имя</button>
           <button class="btn btn-ghost" id="account-cancel" data-action="account-cancel" type="button" hidden>Отмена</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= РЕДАКТОР ОБНОВЛЕНИЙ ================= -->
+    <div class="modal" id="changelog-editor" hidden>
+      <div class="panel editor-panel" role="dialog" aria-modal="true" aria-labelledby="changelog-editor-title">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker">DEV TOOLS // CONTENT</span>
+            <h2 id="changelog-editor-title">Редактор обновлений</h2>
+          </div>
+          <div class="panel-mark">🛠️</div>
+        </header>
+
+        <div class="editor-scroll">
+          <div class="editor-section">
+            <div class="editor-section-title">Панель версии</div>
+            <div class="editor-grid">
+              <label class="editor-field"><span>Подпись</span><input id="ce-version-label" maxlength="24" /></label>
+              <label class="editor-field"><span>Значение</span><input id="ce-version-value" maxlength="32" /></label>
+              <label class="editor-field"><span>Фон</span><input id="ce-version-bg" type="color" /></label>
+              <label class="editor-field"><span>Текст</span><input id="ce-version-color" type="color" /></label>
+            </div>
+          </div>
+
+          <div class="editor-section">
+            <div class="editor-section-title">Плитки новостей</div>
+            <div class="editor-items" id="ce-items"></div>
+            <button class="btn btn-ghost btn-xs" data-action="ce-add" type="button">+ Добавить плитку</button>
+          </div>
+
+          <div class="name-error" id="ce-error">Не удалось сохранить</div>
+        </div>
+
+        <div class="panel-actions">
+          <button class="btn btn-primary" id="ce-save" data-action="ce-save" type="button">Сохранить</button>
+          <button class="btn btn-ghost" data-action="ce-cancel" type="button">Отмена</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= РЕДАКТОР СКИНОВ ================= -->
+    <div class="modal" id="skin-editor" hidden>
+      <div class="panel editor-panel" role="dialog" aria-modal="true" aria-labelledby="skin-editor-title">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker">DEV TOOLS // SKINS</span>
+            <h2 id="skin-editor-title">Редактор скинов</h2>
+          </div>
+          <div class="panel-mark">🛠️</div>
+        </header>
+
+        <div class="editor-scroll">
+          <div class="editor-section">
+            <div class="editor-section-title">Кастомные скины</div>
+            <div class="editor-skins" id="se-list"></div>
+            <button class="btn btn-ghost btn-xs" data-action="se-new" type="button">+ Новый скин</button>
+          </div>
+
+          <div class="editor-section">
+            <div class="editor-section-title" id="se-form-title">Новый скин</div>
+            <div id="se-form"></div>
+          </div>
+
+          <div class="name-error" id="se-error">Не удалось сохранить</div>
+        </div>
+
+        <div class="panel-actions">
+          <button class="btn btn-primary" id="se-save" data-action="se-save" type="button">Сохранить</button>
+          <button class="btn btn-ghost" data-action="se-close" type="button">Закрыть</button>
         </div>
       </div>
     </div>

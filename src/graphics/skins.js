@@ -21,6 +21,21 @@ const BASE = {
   sole: 0x35ffd0,
 };
 
+/** Те же цвета в виде `#rrggbb` — для редактора кастомных скинов. */
+export const SKIN_BASE_HEX = {
+  jacket: "#223054",
+  jacketDark: "#131a30",
+  pants: "#1b2140",
+  skin: "#dfae8a",
+  hair: "#302843",
+  metal: "#2b3554",
+  magenta: "#ff2e88",
+  cyan: "#4df3ff",
+  violet: "#8b5cff",
+  visor: "#7af8ff",
+  sole: "#35ffd0",
+};
+
 /**
  * `palette` задаёт только то, что отличается от классики.
  * `swatch` — цвета для карточки магазина (без WebGL).
@@ -33,7 +48,7 @@ const BASE = {
  *   hazardShift    — смещение порогов огневых полигонов и патрулей робокопов
  *   sewerShift     — смещение длины канализации в очках
  */
-export const SKINS = [
+const BASE_SKINS = [
   {
     id: "classic",
     name: "Классический",
@@ -175,7 +190,35 @@ export const SKINS = [
   },
 ];
 
+/**
+ * Живой реестр: базовые скины плюс кастомные, которые приходят из облака.
+ * Массивы намеренно мутируются на месте — их импортируют другие модули.
+ */
+export const SKINS = BASE_SKINS.slice();
 export const SKIN_IDS = SKINS.map((s) => s.id);
+
+let customSkins = [];
+
+/** Подменяет список кастомных скинов (после загрузки/сохранения в облаке). */
+export function setCustomSkins(list) {
+  customSkins = Array.isArray(list) ? list.slice() : [];
+  SKINS.length = 0;
+  SKINS.push(...BASE_SKINS, ...customSkins);
+  SKIN_IDS.length = 0;
+  SKIN_IDS.push(...SKINS.map((s) => s.id));
+}
+
+export function getCustomSkins() {
+  return customSkins.slice();
+}
+
+export function isBaseSkin(id) {
+  return BASE_SKINS.some((s) => s.id === id);
+}
+
+export function isKnownSkin(id) {
+  return SKINS.some((s) => s.id === id);
+}
 
 export function findSkin(id) {
   return SKINS.find((s) => s.id === id) || SKINS[0];

@@ -35,7 +35,7 @@ const int = (value, min = 0, max = 99999999) =>
   Math.min(max, Math.max(min, Math.round(Number(value) || 0)));
 
 export class Profile {
-  constructor(skinIds = []) {
+  constructor(skinIds = null) {
     const stored = readJSON(PROFILE_KEY, null) || {};
     this.data = { ...DEFAULT_PROFILE, ...stored };
     this.data.points = int(this.data.points, 0, 999999999);
@@ -47,7 +47,16 @@ export class Profile {
     this.data.chips = int(this.data.chips, 0, 999999);
     this.data.runs = int(this.data.runs, 0, 999999);
     if (!Array.isArray(this.data.skins)) this.data.skins = ["classic"];
-    this.data.skins = [...new Set(this.data.skins.filter((id) => skinIds.includes(id)))];
+    this.data.skins = [...new Set(this.data.skins.map((id) => String(id || "")))].filter(
+      Boolean
+    );
+    // skinIds — старый способ отфильтровать неизвестные скины. Кастомные
+    // скины загружаются из облака асинхронно, поэтому по умолчанию список
+    // не трогаем: иначе купленный кастомный скин терялся бы при перезагрузке.
+    if (Array.isArray(skinIds)) {
+      this.data.skins = this.data.skins.filter((id) => skinIds.includes(id));
+    }
+    if (!this.data.skins.includes("classic")) this.data.skins.unshift("classic");
     if (!this.data.skins.length) this.data.skins = ["classic"];
     if (!this.data.skins.includes(this.data.skin)) this.data.skin = "classic";
     // баланс никогда не может превышать накопленное

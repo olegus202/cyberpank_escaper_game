@@ -22,7 +22,26 @@ import {
 } from "./core/leaderboard.js";
 import { isPasswordValid, PASSWORD_LIMITS } from "./core/password.js";
 import { Profile } from "./core/profile.js";
-import { SKINS, SKIN_IDS, applySkin, findSkin } from "./graphics/skins.js";
+import {
+  DEFAULT_ITEM_BG,
+  DEFAULT_ITEM_COLOR,
+  SKIN_FX_DEFS,
+  SKIN_PALETTE_KEYS,
+  SKIN_PALETTE_LABELS,
+  defaultSkinDraft,
+  intToHex,
+  normalizeChangelog,
+  normalizeCustomSkin,
+  normalizeCustomSkins,
+} from "./core/content.js";
+import {
+  SKINS,
+  applySkin,
+  findSkin,
+  getCustomSkins,
+  isKnownSkin,
+  setCustomSkins,
+} from "./graphics/skins.js";
 import { createNeonEnvironment } from "./graphics/environment.js";
 import { CyberFXShader } from "./graphics/fx.js";
 import { MenuScene } from "./game/menuScene.js";
@@ -35,7 +54,9 @@ export class App {
     this.settings = new Settings();
     this.audio = new AudioEngine(this.settings);
     this.leaderboard = new Leaderboard();
-    this.profile = new Profile(SKIN_IDS);
+    // без списка id: кастомные скины приходят из облака позже, и их нельзя
+    // выбрасывать из профиля при перезагрузке
+    this.profile = new Profile();
     // прошлые заслуги: локальный рекорд становится частью профиля,
     // иначе первая же отправка «забыла» бы всё, что было сыграно раньше
     this.profile.adoptLegacyRecord(this.settings.getBest());
@@ -83,6 +104,27 @@ export class App {
     this.recordsData = [];
     this.recordsToken = 0;
 
+    // статус разработчика приходит из accounts при входе в аккаунт
+    this.devStatus = false;
+    this.accountRowDev = false;
+
+    // контент, редактируемый разработчиками
+    this.changelog = normalizeChangelog(null);
+    this.changelogDraft = null;
+    this.changelogEditorOpen = false;
+    this.changelogSaving = false;
+    this.changelogToken = 0;
+    this.changelogHideTimer = 0;
+    this.changelogLoaded = false;
+    this.skinDraft = null;
+    this.skinEditingId = "";
+    this.skinSaving = false;
+    this.skinHideTimer = 0;
+    this.pendingSkinDelete = "";
+    this.pendingSkinDeleteTimer = 0;
+    // кастомные скины ещё не сверены с облаком: неизвестный id не сбрасываем
+    this.skinsResolved = false;
+
     this.cacheDom();
     this.bindUI();
     this.applyQuality();
@@ -97,6 +139,8 @@ export class App {
     this.setupAudioUnlock();
     this.scheduleNamePrompt();
     this.scheduleAccountPrompt();
+    this.renderChangelog();
+    this.loadContent();
 
     this.game.onGameOver = (stats, type) => this.handleGameOver(stats, type);
 
@@ -196,6 +240,27 @@ export class App {
         pass: document.querySelector('#account-modal [data-field="pass"]'),
         repeat: document.querySelector('#account-modal [data-field="repeat"]'),
       },
+      changelogVersion: document.getElementById("changelog-version"),
+      changelogVersionLabel: document.getElementById("changelog-version-label"),
+      changelogVersionValue: document.getElementById("changelog-version-value"),
+      changelogKicker: document.getElementById("changelog-kicker"),
+      changelogList: document.getElementById("changelog-list"),
+      changelogEditBtn: document.getElementById("changelog-edit"),
+      skinEditorBtn: document.getElementById("skin-editor-open"),
+      changelogEditor: document.getElementById("changelog-editor"),
+      ceVersionLabel: document.getElementById("ce-version-label"),
+      ceVersionValue: document.getElementById("ce-version-value"),
+      ceVersionBg: document.getElementById("ce-version-bg"),
+      ceVersionColor: document.getElementById("ce-version-color"),
+      ceItems: document.getElementById("ce-items"),
+      ceError: document.getElementById("ce-error"),
+      ceSave: document.getElementById("ce-save"),
+      skinEditor: document.getElementById("skin-editor"),
+      seList: document.getElementById("se-list"),
+      seForm: document.getElementById("se-form"),
+      seFormTitle: document.getElementById("se-form-title"),
+      seError: document.getElementById("se-error"),
+      seSave: document.getElementById("se-save"),
     };
 
     // hit flash element
@@ -319,6 +384,24 @@ export class App {
     this.dom.accountModal.addEventListener("click", (event) => {
       if (event.target === this.dom.accountModal) this.closeAccountModal();
     });
+
+    // --- редакторы разработчика: клик по фону и Esc закрывают окно ---
+    [
+      [this.dom.changelogEditor, () => this.closeChangelogEditor()],
+      [this.dom.skinEditor, () => this.closeSkinEditor()],
+    ].forEach(([modal, close]) => {
+      modal.addEventListener("click", (event) => {
+        if (event.target === modal) close();
+      });
+      modal.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          // иначе глобальный обработчик Esc уведёт с экрана магазина/лога
+          event.stopPropagation();
+          close();
+        }
+      });
+    });
   }
 
   handleUIAction(action, button = null) {
@@ -349,6 +432,39 @@ export class App {
         if (button?.dataset.player) {
           this.toggleDev(button.dataset.player, button.dataset.dev !== "1");
         }
+        break;
+      case "edit-changelog":
+        this.openChangelogEditor();
+        break;
+      case "ce-add":
+        this.addChangelogItem();
+        break;
+      case "ce-remove":
+        this.removeChangelogItem(Number(button?.dataset.index));
+        break;
+      case "ce-save":
+        this.saveChangelogEditor();
+        break;
+      case "ce-cancel":
+        this.closeChangelogEditor();
+        break;
+      case "edit-skins":
+        this.openSkinEditor();
+        break;
+      case "se-new":
+        this.newSkinDraft();
+        break;
+      case "se-edit":
+        if (button?.dataset.skin) this.editSkinDraft(button.dataset.skin);
+        break;
+      case "se-delete":
+        if (button?.dataset.skin) this.deleteSkin(button.dataset.skin);
+        break;
+      case "se-save":
+        this.saveSkinEditor();
+        break;
+      case "se-close":
+        this.closeSkinEditor();
         break;
       case "change-password":
         this.requestPasswordChange();
@@ -484,7 +600,10 @@ export class App {
    */
   showSkinPerk() {
     const skin = findSkin(this.profile.get("skin"));
-    if (!skin || !Object.keys(skin.fx || {}).length) return;
+    const hasPerk = Boolean(
+      skin && (Object.keys(skin.fx || {}).length || skin.code)
+    );
+    if (!hasPerk) return;
     window.setTimeout(() => {
       if (this.state === "playing") this.toast(`Скин «${skin.name}»: ${skin.perk}`);
     }, 2600);
@@ -754,9 +873,351 @@ export class App {
       this.active = this.menu;
       this.state = "changelog";
       this.showScreens(["changelog"]);
+      this.renderChangelog();
+      this.refreshChangelog();
     };
     if (this.state === "menu") show();
     else this.transition(show);
+  }
+
+  /* ================================================================ */
+  /*  Контент из облака: обновления и кастомные скины                  */
+  /* ================================================================ */
+
+  /** Загружает оба объекта контента при старте. Ошибки не критичны. */
+  async loadContent() {
+    this.renderChangelog();
+    if (!this.leaderboard.enabled) {
+      this.changelogLoaded = true;
+      return;
+    }
+    const token = ++this.changelogToken;
+    const [changelogRes, skinsRes] = await Promise.all([
+      this.leaderboard.content("changelog"),
+      this.leaderboard.content("skins"),
+    ]);
+    if (
+      token === this.changelogToken &&
+      changelogRes.ok &&
+      changelogRes.value &&
+      !this.changelogEditorOpen &&
+      !this.changelogSaving
+    ) {
+      this.changelog = normalizeChangelog(changelogRes.value);
+    }
+    this.changelogLoaded = true;
+    this.renderChangelog();
+    if (skinsRes.ok) this.applyCustomSkins(skinsRes.value);
+  }
+
+  async refreshChangelog() {
+    if (!this.leaderboard.enabled || this.changelogEditorOpen || this.changelogSaving) {
+      this.renderChangelog();
+      return;
+    }
+    const token = ++this.changelogToken;
+    const res = await this.leaderboard.content("changelog");
+    if (
+      token !== this.changelogToken ||
+      !res.ok ||
+      !res.value ||
+      this.changelogEditorOpen ||
+      this.changelogSaving
+    ) {
+      return;
+    }
+    this.changelog = normalizeChangelog(res.value);
+    this.renderChangelog();
+  }
+
+  renderChangelog() {
+    const data = this.changelog || normalizeChangelog(null);
+    const version = this.dom.changelogVersion;
+    if (version) {
+      version.style.background = data.version.bg;
+      version.style.color = data.version.color;
+    }
+    if (this.dom.changelogVersionLabel) {
+      this.dom.changelogVersionLabel.textContent = data.version.label;
+    }
+    if (this.dom.changelogVersionValue) {
+      this.dom.changelogVersionValue.textContent = data.version.value;
+      this.dom.changelogVersionValue.style.color = data.version.color;
+      this.dom.changelogVersionValue.style.textShadow = `0 0 14px ${data.version.color}66`;
+    }
+    if (this.dom.changelogKicker) {
+      this.dom.changelogKicker.textContent = `SYSTEM LOG // VERSION ${data.version.value}`;
+    }
+
+    const list = this.dom.changelogList;
+    if (list) {
+      list.textContent = "";
+      if (!data.items.length) {
+        const empty = document.createElement("div");
+        empty.className = "changelog-empty";
+        empty.textContent = "Пока пусто — разработчик может добавить плитку.";
+        list.append(empty);
+      } else {
+        const fragment = document.createDocumentFragment();
+        data.items.forEach((item) => {
+          const row = document.createElement("div");
+          row.className = "changelog-item";
+          row.style.background = item.bg;
+          row.style.color = item.color;
+          row.style.whiteSpace = "pre-line";
+          if (item.title) {
+            const title = document.createElement("b");
+            title.textContent = item.title;
+            row.append(title);
+            if (item.text) row.append(document.createTextNode(` — ${item.text}`));
+          } else if (item.text) {
+            row.append(document.createTextNode(item.text));
+          }
+          fragment.append(row);
+        });
+        list.append(fragment);
+      }
+    }
+    this.refreshDevTools();
+  }
+
+  /** Кнопки инструментов видны только аккаунтам с меткой разработчика. */
+  refreshDevTools() {
+    if (this.dom.changelogEditBtn) {
+      this.dom.changelogEditBtn.hidden = !this.isDeveloper();
+    }
+    if (this.dom.skinEditorBtn) {
+      this.dom.skinEditorBtn.hidden = !this.isDeveloper();
+    }
+  }
+
+  /* ---------- общие элементы форм редактора ---------- */
+
+  editorField(label, control) {
+    const wrap = document.createElement("label");
+    wrap.className = "editor-field";
+    const caption = document.createElement("span");
+    caption.textContent = label;
+    wrap.append(caption, control);
+    return wrap;
+  }
+
+  editorInput(attributes = {}) {
+    const input = document.createElement("input");
+    for (const [key, value] of Object.entries(attributes)) {
+      if (key === "value") input.value = value;
+      else input.setAttribute(key, String(value));
+    }
+    return input;
+  }
+
+  editorTextarea(attributes = {}, value = "") {
+    const area = document.createElement("textarea");
+    for (const [key, val] of Object.entries(attributes)) {
+      if (key === "value") continue;
+      area.setAttribute(key, String(val));
+    }
+    area.value = value;
+    return area;
+  }
+
+  setEditorError(element, text) {
+    if (!element) return;
+    element.textContent = text;
+    element.classList.toggle("show", Boolean(text));
+  }
+
+  /* ---------- редактор «Обновлений» ---------- */
+
+  openChangelogEditor() {
+    if (!this.isDeveloper()) {
+      this.toast("Нужен статус разработчика");
+      return;
+    }
+    if (this.changelogEditorOpen) return;
+    this.changelogDraft = normalizeChangelog(this.changelog);
+    this.changelogEditorOpen = true;
+
+    this.dom.ceVersionLabel.value = this.changelogDraft.version.label;
+    this.dom.ceVersionValue.value = this.changelogDraft.version.value;
+    this.dom.ceVersionBg.value = this.changelogDraft.version.bg;
+    this.dom.ceVersionColor.value = this.changelogDraft.version.color;
+    this.renderChangelogEditorItems();
+    this.setEditorError(this.dom.ceError, "");
+    this.dom.ceSave.disabled = false;
+
+    const modal = this.dom.changelogEditor;
+    if (this.changelogHideTimer) {
+      window.clearTimeout(this.changelogHideTimer);
+      this.changelogHideTimer = 0;
+    }
+    if (modal.hidden) {
+      modal.hidden = false;
+      requestAnimationFrame(() => modal.classList.add("in"));
+    } else {
+      modal.classList.add("in");
+    }
+  }
+
+  renderChangelogEditorItems() {
+    const host = this.dom.ceItems;
+    if (!host) return;
+    host.textContent = "";
+    const items = this.changelogDraft?.items || [];
+    items.forEach((item, index) => {
+      const box = document.createElement("div");
+      box.className = "editor-item";
+      box.dataset.index = String(index);
+
+      const head = document.createElement("div");
+      head.className = "editor-item-head";
+      const number = document.createElement("span");
+      number.textContent = `Плитка ${String(index + 1).padStart(2, "0")}`;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "btn btn-ghost btn-xs";
+      remove.dataset.action = "ce-remove";
+      remove.dataset.index = String(index);
+      remove.textContent = "Удалить";
+      head.append(number, remove);
+
+      const title = this.editorInput({
+        type: "text",
+        maxlength: "60",
+        value: item.title,
+        "data-ce": "title",
+        placeholder: "Заголовок",
+      });
+      const text = this.editorTextarea(
+        { rows: "2", maxlength: "400", "data-ce": "text", placeholder: "Текст" },
+        item.text
+      );
+      const bg = this.editorInput({ type: "color", "data-ce": "bg", value: item.bg });
+      const color = this.editorInput({
+        type: "color",
+        "data-ce": "color",
+        value: item.color,
+      });
+      const colors = document.createElement("div");
+      colors.className = "editor-colors";
+      colors.append(
+        this.editorField("Фон", bg),
+        this.editorField("Текст", color)
+      );
+
+      box.append(
+        head,
+        this.editorField("Заголовок", title),
+        this.editorField("Текст", text),
+        colors
+      );
+      host.append(box);
+    });
+  }
+
+  readChangelogEditor() {
+    const draft = this.changelogDraft;
+    if (!draft) return null;
+    draft.version.label = this.dom.ceVersionLabel.value;
+    draft.version.value = this.dom.ceVersionValue.value;
+    draft.version.bg = this.dom.ceVersionBg.value;
+    draft.version.color = this.dom.ceVersionColor.value;
+
+    const rows = this.dom.ceItems.querySelectorAll(".editor-item");
+    draft.items = Array.from(rows).map((row) => ({
+      title: row.querySelector('[data-ce="title"]')?.value || "",
+      text: row.querySelector('[data-ce="text"]')?.value || "",
+      bg: row.querySelector('[data-ce="bg"]')?.value || DEFAULT_ITEM_BG,
+      color: row.querySelector('[data-ce="color"]')?.value || DEFAULT_ITEM_COLOR,
+    }));
+    return draft;
+  }
+
+  addChangelogItem() {
+    if (!this.changelogDraft) return;
+    this.readChangelogEditor();
+    if (this.changelogDraft.items.length >= 40) {
+      this.toast("Максимум 40 плиток");
+      return;
+    }
+    this.changelogDraft.items.push({
+      title: "Новая плитка",
+      text: "",
+      bg: DEFAULT_ITEM_BG,
+      color: DEFAULT_ITEM_COLOR,
+    });
+    this.renderChangelogEditorItems();
+  }
+
+  removeChangelogItem(index) {
+    if (!this.changelogDraft || !Number.isInteger(index)) return;
+    this.readChangelogEditor();
+    if (index < 0 || index >= this.changelogDraft.items.length) return;
+    this.changelogDraft.items.splice(index, 1);
+    this.renderChangelogEditorItems();
+  }
+
+  async saveChangelogEditor() {
+    if (!this.isDeveloper() || this.changelogSaving) return;
+    if (!this.readChangelogEditor()) return;
+    const data = normalizeChangelog(this.changelogDraft);
+    // ответы старых запросов не должны затереть только что сохранённое
+    this.changelogToken += 1;
+    this.changelogSaving = true;
+    this.dom.ceSave.disabled = true;
+    this.setEditorError(this.dom.ceError, "");
+
+    const res = await this.leaderboard.setContent("changelog", data);
+    this.changelogSaving = false;
+    this.dom.ceSave.disabled = false;
+    if (!res.ok) {
+      this.setEditorError(
+        this.dom.ceError,
+        res.reason === "off"
+          ? "Облако не подключено — сохранить нельзя"
+          : `Не удалось сохранить: ${res.detail || "нет связи с облаком"}`
+      );
+      return;
+    }
+    this.changelog = data;
+    this.renderChangelog();
+    this.closeChangelogEditor();
+    this.toast("Лист обновлений сохранён");
+  }
+
+  closeChangelogEditor() {
+    this.changelogEditorOpen = false;
+    this.changelogDraft = null;
+    const modal = this.dom.changelogEditor;
+    if (!modal || modal.hidden) return;
+    modal.classList.remove("in");
+    this.changelogHideTimer = window.setTimeout(() => {
+      modal.hidden = true;
+      this.changelogHideTimer = 0;
+    }, 260);
+    this.setEditorError(this.dom.ceError, "");
+  }
+
+  /* ---------- кастомные скины из облака ---------- */
+
+  /**
+   * Применяет список кастомных скинов. Вызывается только после успешного
+   * ответа облака — тогда можно точно сказать, что скин удалён.
+   */
+  applyCustomSkins(raw) {
+    const list = normalizeCustomSkins(raw);
+    setCustomSkins(list);
+    this.skinsResolved = true;
+    // профиль мог хранить удалённый кастомный скин — вернёмся к классике
+    this.applySkins();
+    if (this.state === "shop") this.renderShop();
+  }
+
+  async refreshCustomSkins() {
+    if (!this.leaderboard.enabled) return;
+    const res = await this.leaderboard.content("skins");
+    if (!res.ok) return;
+    this.applyCustomSkins(res.value);
   }
 
   /* ================================================================ */
@@ -775,6 +1236,7 @@ export class App {
       this.applySkins();
       this.renderShop();
       this.syncProfileUI();
+      this.refreshCustomSkins();
     };
     if (this.state === "menu") show();
     else this.transition(show);
@@ -782,7 +1244,13 @@ export class App {
 
   /** Перекрашивает раннера в меню и в забеге в выбранный скин. */
   applySkins() {
-    const id = this.profile.get("skin");
+    let id = this.profile.get("skin");
+    if (!isKnownSkin(id)) {
+      // пока облако не ответило, кастомный скин может быть ещё не загружен:
+      // выбор не затираем, но рисуем классику
+      if (this.skinsResolved) this.profile.select("classic");
+      id = "classic";
+    }
     if (this.menu?.runner) applySkin(this.menu.runner, id);
     if (this.game?.runner) applySkin(this.game.runner, id);
   }
@@ -806,7 +1274,12 @@ export class App {
 
   selectSkin(id) {
     const skin = findSkin(id);
-    if (!skin || !this.profile.owns(skin.id)) return;
+    if (!skin) return;
+    // бесплатный кастомный скин (цена 0) выдаётся сразу
+    if (!this.profile.owns(skin.id) && skin.price <= 0) {
+      this.profile.buy(skin.id, 0);
+    }
+    if (!this.profile.owns(skin.id)) return;
     if (!this.profile.select(skin.id).ok) return;
     this.applySkins();
     this.toast(`Скин: ${skin.name}`);
@@ -817,6 +1290,7 @@ export class App {
     const grid = this.dom.shopGrid;
     if (!grid) return;
     grid.textContent = "";
+    this.refreshDevTools();
 
     const bank = this.profile.get("bank");
     const fragment = document.createDocumentFragment();
@@ -896,6 +1370,424 @@ export class App {
 
     grid.append(fragment);
     this.syncScreenScroll();
+  }
+
+  /* ================================================================ */
+  /*  Редактор кастомных скинов                                        */
+  /* ================================================================ */
+
+  openSkinEditor() {
+    if (!this.isDeveloper()) {
+      this.toast("Нужен статус разработчика");
+      return;
+    }
+    this.pendingSkinDelete = "";
+    if (this.pendingSkinDeleteTimer) {
+      window.clearTimeout(this.pendingSkinDeleteTimer);
+      this.pendingSkinDeleteTimer = 0;
+    }
+    this.skinEditingId = "";
+    this.skinDraft = defaultSkinDraft();
+    this.renderSkinEditor();
+    this.setEditorError(this.dom.seError, "");
+
+    const modal = this.dom.skinEditor;
+    if (this.skinHideTimer) {
+      window.clearTimeout(this.skinHideTimer);
+      this.skinHideTimer = 0;
+    }
+    if (modal.hidden) {
+      modal.hidden = false;
+      requestAnimationFrame(() => modal.classList.add("in"));
+    } else {
+      modal.classList.add("in");
+    }
+  }
+
+  renderSkinEditor() {
+    this.renderSkinEditorList();
+    this.renderSkinEditorForm();
+  }
+
+  renderSkinEditorList() {
+    const host = this.dom.seList;
+    if (!host) return;
+    host.textContent = "";
+    const skins = getCustomSkins();
+    if (!skins.length) {
+      const empty = document.createElement("div");
+      empty.className = "editor-skins-empty";
+      empty.textContent = "Пока нет кастомных скинов.";
+      host.append(empty);
+      return;
+    }
+
+    skins.forEach((skin) => {
+      const row = document.createElement("div");
+      row.className = "editor-skin-row";
+
+      const swatch = this.makeSkinSwatch(skin.swatch);
+      const name = document.createElement("div");
+      name.className = "editor-skin-name";
+      name.textContent = skin.name;
+      const meta = document.createElement("small");
+      meta.textContent = `${skin.price > 0 ? `${formatNumber(skin.price)} монет` : "бесплатно"} · ${skin.id}`;
+      name.append(meta);
+
+      const actions = document.createElement("div");
+      actions.className = "editor-skin-actions";
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "btn btn-ghost btn-xs";
+      edit.dataset.action = "se-edit";
+      edit.dataset.skin = skin.id;
+      edit.textContent = "Изменить";
+
+      const pending = this.pendingSkinDelete === skin.id;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = pending ? "btn btn-danger btn-xs" : "btn btn-ghost btn-xs";
+      remove.dataset.action = "se-delete";
+      remove.dataset.skin = skin.id;
+      remove.textContent = pending ? "Точно?" : "Удалить";
+
+      actions.append(edit, remove);
+      row.append(swatch, name, actions);
+      host.append(row);
+    });
+  }
+
+  makeSkinSwatch(colors) {
+    const swatch = document.createElement("div");
+    swatch.className = "editor-swatch";
+    (Array.isArray(colors) ? colors : []).slice(0, 3).forEach((color) => {
+      const dot = document.createElement("i");
+      dot.style.background = color;
+      dot.style.boxShadow = `0 0 8px ${color}`;
+      swatch.append(dot);
+    });
+    return swatch;
+  }
+
+  renderSkinEditorForm() {
+    const form = this.dom.seForm;
+    if (!form) return;
+    form.textContent = "";
+    const draft = this.skinDraft;
+    const editing = Boolean(this.skinEditingId);
+    if (this.dom.seFormTitle) {
+      this.dom.seFormTitle.textContent = editing
+        ? `Редактирование: ${draft?.name || ""}`
+        : "Новый скин";
+    }
+    if (this.dom.seSave) this.dom.seSave.disabled = !draft;
+    if (!draft) return;
+
+    const identity = document.createElement("div");
+    identity.className = "editor-grid";
+    identity.append(
+      this.editorField(
+        "Название (2–20)",
+        this.editorInput({
+          type: "text",
+          maxlength: "20",
+          "data-se": "name",
+          value: draft.name,
+        })
+      ),
+      this.editorField(
+        "Цена, монет",
+        this.editorInput({
+          type: "number",
+          min: "0",
+          max: "999999",
+          step: "1",
+          "data-se": "price",
+          value: draft.price,
+        })
+      )
+    );
+    form.append(identity);
+    form.append(
+      this.editorField(
+        "Описание",
+        this.editorTextarea(
+          { rows: "2", maxlength: "200", "data-se": "desc" },
+          draft.desc
+        )
+      ),
+      this.editorField(
+        "Особенность (видна в магазине)",
+        this.editorTextarea(
+          { rows: "2", maxlength: "200", "data-se": "perk" },
+          draft.perk
+        )
+      )
+    );
+
+    const preview = document.createElement("div");
+    preview.className = "editor-preview";
+    const previewLabel = document.createElement("span");
+    previewLabel.textContent = "Превью";
+    const previewSwatch = document.createElement("span");
+    previewSwatch.className = "editor-preview-swatch";
+    ["jacket", "magenta", "cyan"].forEach((key) => {
+      const color = intToHex(draft.palette?.[key] ?? 0);
+      const dot = document.createElement("i");
+      dot.style.background = color;
+      dot.style.boxShadow = `0 0 10px ${color}`;
+      previewSwatch.append(dot);
+    });
+    preview.append(previewLabel, previewSwatch);
+    form.append(preview);
+
+    const paletteTitle = document.createElement("div");
+    paletteTitle.className = "editor-section-title";
+    paletteTitle.textContent = "Цвета";
+    const paletteGrid = document.createElement("div");
+    paletteGrid.className = "editor-grid";
+    for (const key of SKIN_PALETTE_KEYS) {
+      paletteGrid.append(
+        this.editorField(
+          SKIN_PALETTE_LABELS[key] || key,
+          this.editorInput({
+            type: "color",
+            "data-se": `palette.${key}`,
+            value: intToHex(draft.palette?.[key] ?? 0),
+          })
+        )
+      );
+    }
+    form.append(paletteTitle, paletteGrid);
+
+    const fxTitle = document.createElement("div");
+    fxTitle.className = "editor-section-title";
+    fxTitle.textContent = "Способности";
+    const fxGrid = document.createElement("div");
+    fxGrid.className = "editor-grid";
+    for (const def of SKIN_FX_DEFS) {
+      fxGrid.append(
+        this.editorField(
+          def.label,
+          this.editorInput({
+            type: "number",
+            min: String(def.min),
+            max: String(def.max),
+            step: String(def.step),
+            "data-se": `fx.${def.key}`,
+            value: draft.fx?.[def.key] ?? def.def,
+          })
+        )
+      );
+    }
+    form.append(fxTitle, fxGrid);
+
+    const codeTitle = document.createElement("div");
+    codeTitle.className = "editor-section-title";
+    codeTitle.textContent = "Специальный код (необязательно)";
+    const code = this.editorTextarea(
+      {
+        rows: "6",
+        maxlength: "4000",
+        "data-se": "code",
+        class: "editor-code",
+        spellcheck: "false",
+        placeholder: "// api.speed, api.lane, api.game, api.toast(...)",
+      },
+      draft.code || ""
+    );
+    form.append(codeTitle, code);
+
+    const note = document.createElement("p");
+    note.className = "editor-note";
+    note.append(document.createTextNode("Код выполняется каждый кадр забега. Доступен объект "));
+    const apiName = document.createElement("code");
+    apiName.textContent = "api";
+    note.append(
+      apiName,
+      document.createTextNode(
+        ": game, app, world, player, runner, skin, fx, dt, time, speed, score, distance, coins, lane, phase, sewer, toast. После трёх ошибок код отключается до конца забега."
+      )
+    );
+    form.append(note);
+
+    form.querySelectorAll('[data-se^="palette."]').forEach((input) => {
+      input.addEventListener("input", () => this.updateSkinPreview());
+    });
+  }
+
+  updateSkinPreview() {
+    const form = this.dom.seForm;
+    if (!form) return;
+    const swatch = form.querySelector(".editor-preview-swatch");
+    if (!swatch) return;
+    ["jacket", "magenta", "cyan"].forEach((key, index) => {
+      const input = form.querySelector(`[data-se="palette.${key}"]`);
+      const dot = swatch.children[index];
+      if (!input || !dot) return;
+      dot.style.background = input.value;
+      dot.style.boxShadow = `0 0 10px ${input.value}`;
+    });
+  }
+
+  readSkinEditor() {
+    const form = this.dom.seForm;
+    const draft = this.skinDraft;
+    if (!form || !draft) return null;
+    const value = (key) => form.querySelector(`[data-se="${key}"]`)?.value ?? "";
+
+    draft.name = value("name").trim();
+    draft.price = Number(value("price")) || 0;
+    draft.desc = value("desc");
+    draft.perk = value("perk");
+    draft.palette = {};
+    for (const key of SKIN_PALETTE_KEYS) {
+      draft.palette[key] = value(`palette.${key}`) || "#000000";
+    }
+    draft.fx = {};
+    for (const def of SKIN_FX_DEFS) {
+      const n = Number(value(`fx.${def.key}`));
+      draft.fx[def.key] = Number.isFinite(n) ? n : def.def;
+    }
+    draft.code = value("code");
+    return draft;
+  }
+
+  newSkinDraft() {
+    this.skinEditingId = "";
+    this.skinDraft = defaultSkinDraft();
+    this.pendingSkinDelete = "";
+    this.setEditorError(this.dom.seError, "");
+    this.renderSkinEditor();
+  }
+
+  editSkinDraft(id) {
+    const skin = getCustomSkins().find((row) => row.id === id);
+    if (!skin) return;
+    this.skinEditingId = id;
+    this.skinDraft = JSON.parse(JSON.stringify(skin));
+    this.pendingSkinDelete = "";
+    this.setEditorError(this.dom.seError, "");
+    this.renderSkinEditor();
+  }
+
+  async saveSkinEditor() {
+    if (!this.isDeveloper() || this.skinSaving || !this.skinDraft) return;
+    const draft = this.readSkinEditor();
+    if (!draft) return;
+    if (draft.name.length < 2) {
+      this.setEditorError(this.dom.seError, "Название: 2–20 символов");
+      return;
+    }
+
+    const list = getCustomSkins();
+    const wasNew = !this.skinEditingId;
+    if (wasNew && list.length >= 20) {
+      this.setEditorError(this.dom.seError, "Максимум 20 кастомных скинов");
+      return;
+    }
+
+    const ids = new Set(
+      list.filter((skin) => skin.id !== this.skinEditingId).map((skin) => skin.id)
+    );
+    const normalized = normalizeCustomSkin(
+      { ...draft, id: this.skinEditingId || draft.id },
+      ids
+    );
+    if (!normalized) {
+      this.setEditorError(this.dom.seError, "Название: 2–20 символов");
+      return;
+    }
+
+    const next = wasNew
+      ? [...list, normalized]
+      : list.map((skin) => (skin.id === this.skinEditingId ? normalized : skin));
+
+    this.skinSaving = true;
+    this.dom.seSave.disabled = true;
+    this.setEditorError(this.dom.seError, "");
+    const res = await this.leaderboard.setContent("skins", next);
+    this.skinSaving = false;
+    this.dom.seSave.disabled = false;
+    if (!res.ok) {
+      this.setEditorError(
+        this.dom.seError,
+        res.reason === "off"
+          ? "Облако не подключено — сохранить нельзя"
+          : `Не удалось сохранить: ${res.detail || "нет связи с облаком"}`
+      );
+      return;
+    }
+
+    this.applyCustomSkins(next);
+    this.skinEditingId = normalized.id;
+    const saved = getCustomSkins().find((skin) => skin.id === normalized.id) || normalized;
+    this.skinDraft = JSON.parse(JSON.stringify(saved));
+    this.renderSkinEditor();
+    this.toast(wasNew ? `Скин «${normalized.name}» создан` : "Скин сохранён");
+  }
+
+  async deleteSkin(id) {
+    if (!this.isDeveloper()) return;
+    const skins = getCustomSkins();
+    const skin = skins.find((row) => row.id === id);
+    if (!skin) return;
+
+    // первый клик — предохранитель от случайного удаления
+    if (this.pendingSkinDelete !== id) {
+      if (this.skinDraft) this.readSkinEditor();
+      this.pendingSkinDelete = id;
+      this.renderSkinEditorList();
+      if (this.pendingSkinDeleteTimer) window.clearTimeout(this.pendingSkinDeleteTimer);
+      this.pendingSkinDeleteTimer = window.setTimeout(() => {
+        this.pendingSkinDelete = "";
+        this.pendingSkinDeleteTimer = 0;
+        if (!this.dom.skinEditor?.hidden) this.renderSkinEditorList();
+      }, 4000);
+      return;
+    }
+
+    this.pendingSkinDelete = "";
+    if (this.pendingSkinDeleteTimer) {
+      window.clearTimeout(this.pendingSkinDeleteTimer);
+      this.pendingSkinDeleteTimer = 0;
+    }
+
+    const next = skins.filter((row) => row.id !== id);
+    const res = await this.leaderboard.setContent("skins", next);
+    if (!res.ok) {
+      this.setEditorError(
+        this.dom.seError,
+        res.reason === "off"
+          ? "Облако не подключено — удалить нельзя"
+          : `Не удалось удалить: ${res.detail || "нет связи с облаком"}`
+      );
+      return;
+    }
+
+    this.applyCustomSkins(next);
+    if (this.skinEditingId === id) {
+      this.skinEditingId = "";
+      this.skinDraft = defaultSkinDraft();
+    }
+    this.renderSkinEditor();
+    this.toast(`Скин «${skin.name}» удалён`);
+  }
+
+  closeSkinEditor() {
+    this.pendingSkinDelete = "";
+    if (this.pendingSkinDeleteTimer) {
+      window.clearTimeout(this.pendingSkinDeleteTimer);
+      this.pendingSkinDeleteTimer = 0;
+    }
+    this.setEditorError(this.dom.seError, "");
+    const modal = this.dom.skinEditor;
+    if (!modal || modal.hidden) return;
+    modal.classList.remove("in");
+    this.skinHideTimer = window.setTimeout(() => {
+      modal.hidden = true;
+      this.skinHideTimer = 0;
+    }, 260);
   }
 
   /** Монеты аккаунта видны в меню, магазине и на экране рекордов. */
@@ -1038,7 +1930,7 @@ export class App {
     if (!scores.length) return;
     const field = this.sortField;
     const me = (getName() || "").toLowerCase();
-    const canMark = this.isDevAccount();
+    const canMark = this.isBadgeAdmin();
 
     const cell = (value, key, unit = "") => {
       const span = document.createElement("span");
@@ -1231,6 +2123,9 @@ export class App {
     this.authUnlocked = false;
     this.authOffline = false;
     this.pendingPasswordChange = false;
+    this.devStatus = false;
+    this.accountRowDev = false;
+    this.refreshDevTools();
     if (!this.leaderboard.enabled) return;
     window.setTimeout(() => {
       if (!this.nameModal && !this.accountModal) this.openAccountModal("auto");
@@ -1242,9 +2137,17 @@ export class App {
     return Boolean(name) && this.authUnlocked && this.authUser === playerKey(name);
   }
 
-  /** Шестерёнку (инструменты) может ставить только olegus202. */
-  isDevAccount() {
+  /** Метку разработчика может ставить только olegus202. */
+  isBadgeAdmin() {
     return this.isAccountUnlocked() && playerKey(getName()) === "olegus202";
+  }
+
+  /**
+   * Инструменты контента доступны любому аккаунту с меткой разработчика:
+   * olegus202 выдаёт её в лидербордах.
+   */
+  isDeveloper() {
+    return this.isAccountUnlocked() && this.devStatus;
   }
 
   async openAccountModal(mode = "auto") {
@@ -1301,6 +2204,9 @@ export class App {
 
   showAccountModal(mode, row, { offline = false, error = "", busy = false } = {}) {
     const name = getName();
+    // статус разработчика запоминаем из только что прочитанной строки,
+    // но применяем только после успешного входа
+    if (row) this.accountRowDev = Boolean(row.dev);
     this.accountModal = {
       mode,
       row: row ?? this.accountModal?.row ?? null,
@@ -1405,6 +2311,9 @@ export class App {
     this.closeAccountModal(true);
     this.authUser = "";
     this.authUnlocked = false;
+    this.devStatus = false;
+    this.accountRowDev = false;
+    this.refreshDevTools();
     window.setTimeout(() => {
       this.openNameModal(false, () => {
         window.setTimeout(() => {
@@ -1569,7 +2478,11 @@ export class App {
     this.authUnlocked = true;
     this.authOffline = false;
     this.pendingPasswordChange = false;
+    this.devStatus = Boolean(this.accountRowDev);
+    this.refreshDevTools();
     if (this.state === "records") this.loadRecords();
+    if (this.state === "changelog") this.renderChangelog();
+    if (this.state === "shop") this.renderShop();
     if (finishChange) {
       window.setTimeout(() => this.openAccountModal("change"), 320);
     }
@@ -1594,7 +2507,7 @@ export class App {
 
   /** Метка разработчика: только для olegus202, видна всем игрокам. */
   async toggleDev(player, next) {
-    if (!this.isDevAccount()) {
+    if (!this.isBadgeAdmin()) {
       this.toast("Метку разработчика может ставить только olegus202");
       return;
     }
@@ -1608,6 +2521,15 @@ export class App {
       (row) => (row.player || playerKey(row.name)) === player
     );
     if (entry) entry.dev = next;
+
+    // если olegus202 пометил сам себя, инструменты доступны сразу, без входа
+    if (player === playerKey(getName())) {
+      this.devStatus = Boolean(next);
+      this.refreshDevTools();
+      if (this.state === "changelog") this.renderChangelog();
+      if (this.state === "shop") this.renderShop();
+    }
+
     this.renderRecords();
     this.toast(next ? "Метка разработчика поставлена" : "Метка разработчика снята");
   }
