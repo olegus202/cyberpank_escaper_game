@@ -23,6 +23,14 @@ import {
 import { isPasswordValid, PASSWORD_LIMITS } from "./core/password.js";
 import { Profile } from "./core/profile.js";
 import {
+  ROLE_ADMIN,
+  ROLE_DEVELOPER,
+  ROLE_NONE,
+  normalizeRole,
+  roleBadge,
+  roleLabel,
+} from "./core/roles.js";
+import {
   DEFAULT_ITEM_BG,
   DEFAULT_ITEM_COLOR,
   SKIN_FX_DEFS,
@@ -104,9 +112,21 @@ export class App {
     this.recordsData = [];
     this.recordsToken = 0;
 
-    // статус разработчика приходит из accounts при входе в аккаунт
-    this.devStatus = false;
-    this.accountRowDev = false;
+    // ранг приходит из accounts при входе в аккаунт: админ или разработчик
+    this.roleStatus = ROLE_NONE;
+    this.accountRowRole = ROLE_NONE;
+    this.accountRowGrantedBy = "";
+    this.roleMap = new Map();
+    // админ-панель: у разработчика включена всегда, админ включает вручную
+    this.adminPanelOpen = false;
+    this.adminPanelOn = false;
+    this.adminSkinId = "";
+    this.devRunCounts = true;
+    this.runNonScoring = false;
+    // редактор лидерборда (глобальные правки поверх content/leaderboard)
+    this.leaderboardEditorOpen = false;
+    this.leaderboardSaving = false;
+    this.leaderboardOverrides = {};
 
     // контент, редактируемый разработчиками
     this.changelog = normalizeChangelog(null);
@@ -151,7 +171,13 @@ export class App {
     }
     document.addEventListener("visibilitychange", () => {
       if (document.hidden && this.state === "playing") this.pause();
+      if (!document.hidden) this.refreshAccountRole();
     });
+    // статус может снять olegus202, пока игрок в меню: панель должна
+    // погаснуть без перезагрузки страницы
+    window.setInterval(() => {
+      if (!this.accountModal && this.isAccountUnlocked()) this.refreshAccountRole();
+    }, 60000);
 
     this.loop = this.loop.bind(this);
     requestAnimationFrame(this.loop);
@@ -261,6 +287,23 @@ export class App {
       seFormTitle: document.getElementById("se-form-title"),
       seError: document.getElementById("se-error"),
       seSave: document.getElementById("se-save"),
+      adminButtons: Array.from(document.querySelectorAll('[data-action="open-admin"]')),
+      adminPanel: document.getElementById("admin-panel"),
+      adminKicker: document.getElementById("admin-kicker"),
+      adminRoleLine: document.getElementById("admin-role-line"),
+      adminRoleMark: document.getElementById("admin-role-mark"),
+      adminEnabled: document.getElementById("admin-enabled"),
+      adminEnableLabel: document.getElementById("admin-enable-label"),
+      adminModeNote: document.getElementById("admin-mode-note"),
+      adminPauseNote: document.getElementById("admin-pause-note"),
+      adminPauseSection: document.getElementById("admin-pause-section"),
+      adminDevSection: document.getElementById("admin-dev-section"),
+      adminSpeed: document.getElementById("admin-speed"),
+      adminSpeedOut: document.getElementById("admin-speed-out"),
+      adminRunCounts: document.getElementById("admin-run-counts"),
+      leaderboardEditor: document.getElementById("leaderboard-editor"),
+      leList: document.getElementById("le-list"),
+      leStatus: document.getElementById("le-status"),
     };
 
     // hit flash element
@@ -385,11 +428,38 @@ export class App {
       if (event.target === this.dom.accountModal) this.closeAccountModal();
     });
 
-    // --- редакторы разработчика: клик по фону и Esc закрывают окно ---
+    // --- роли: select стоит прямо в строке лидерборда ---
+    document.getElementById("ui").addEventListener("change", (event) => {
+      const select = event.target.closest("select[data-role-player]");
+      if (select) {
+        this.changeRole(select.dataset.rolePlayer, select.value, select);
+        return;
+      }
+      if (event.target === this.dom.adminEnabled) {
+        this.setAdminPanelOn(this.dom.adminEnabled.checked);
+      } else if (event.target === this.dom.adminRunCounts) {
+        this.setDevRunCounts(this.dom.adminRunCounts.checked);
+      }
+    });
+
+    this.dom.adminSpeed?.addEventListener("input", () => {
+      const value = Number(this.dom.adminSpeed.value) || 1;
+      if (this.dom.adminSpeedOut) {
+        this.dom.adminSpeedOut.textContent = `×${value.toFixed(1)}`;
+      }
+      if (!this.isAdminMode() || this.state !== "paused") return;
+      this.markAdminCheat();
+      this.game.setAdminSpeedScale(value);
+    });
+
+    // --- редакторы/панели: клик по фону и Esc закрывают окно ---
     [
       [this.dom.changelogEditor, () => this.closeChangelogEditor()],
       [this.dom.skinEditor, () => this.closeSkinEditor()],
+      [this.dom.adminPanel, () => this.closeAdminPanel()],
+      [this.dom.leaderboardEditor, () => this.closeLeaderboardEditor()],
     ].forEach(([modal, close]) => {
+      if (!modal) return;
       modal.addEventListener("click", (event) => {
         if (event.target === modal) close();
       });
@@ -428,10 +498,57 @@ export class App {
       case "sort-records":
         if (button?.dataset.sort) this.setRecordsSort(button.dataset.sort);
         break;
-      case "toggle-dev":
-        if (button?.dataset.player) {
-          this.toggleDev(button.dataset.player, button.dataset.dev !== "1");
-        }
+      case "open-admin":
+        this.openAdminPanel();
+        break;
+      case "close-admin":
+        this.closeAdminPanel();
+        break;
+      case "admin-open-shop":
+        this.closeAdminPanel();
+        this.openShop();
+        break;
+      case "admin-boost":
+        this.useAdminPower("boost");
+        break;
+      case "admin-shield":
+        this.useAdminPower("shield");
+        break;
+      case "admin-magnet":
+        this.useAdminPower("magnet");
+        break;
+      case "admin-double":
+        this.useAdminPower("double");
+        break;
+      case "admin-shake":
+        this.useAdminPower("shake");
+        break;
+      case "admin-reset":
+        this.useAdminPower("reset");
+        break;
+      case "admin-skin":
+        if (button?.dataset.skin) this.useAdminSkin(button.dataset.skin);
+        break;
+      case "admin-skin-clear":
+        this.clearAdminSkin();
+        break;
+      case "open-leaderboard-editor":
+        this.openLeaderboardEditor();
+        break;
+      case "le-refresh":
+        this.loadLeaderboardEditor();
+        break;
+      case "le-apply":
+        this.applyLeaderboardRow(button);
+        break;
+      case "le-hide":
+        this.hideLeaderboardRow(button);
+        break;
+      case "le-restore":
+        this.restoreLeaderboardRow(button);
+        break;
+      case "le-close":
+        this.closeLeaderboardEditor();
         break;
       case "edit-changelog":
         this.openChangelogEditor();
@@ -539,6 +656,14 @@ export class App {
 
   handlePauseKey() {
     if (this.accountModal) return;
+    if (this.adminPanelOpen) {
+      this.closeAdminPanel();
+      return;
+    }
+    if (this.leaderboardEditorOpen) {
+      this.closeLeaderboardEditor();
+      return;
+    }
     if (this.nameModal) {
       if (!this.nameModal.required) this.closeNameModal();
       return;
@@ -599,7 +724,7 @@ export class App {
    * дольше: особенность скина объявляется в начале забега.
    */
   showSkinPerk() {
-    const skin = findSkin(this.profile.get("skin"));
+    const skin = findSkin(this.currentSkinId());
     const hasPerk = Boolean(
       skin && (Object.keys(skin.fx || {}).length || skin.code)
     );
@@ -624,6 +749,7 @@ export class App {
     this.audio.resume();
     if (!this.audio.musicOn) this.audio.startMusic();
     this.transition(() => {
+      this.prepareRunScoring();
       this.active = this.game;
       this.game.reset();
       this.state = "playing";
@@ -631,6 +757,9 @@ export class App {
       this.resetHudCache();
       this.showHint();
       this.showSkinPerk();
+      if (this.runNonScoring) {
+        this.toast("АДМИН-ЗАБЕГ · результат не попадёт в лидерборды");
+      }
       this.audio.setDucked(false);
       this.audio.sfx("start");
     });
@@ -639,6 +768,7 @@ export class App {
   restart() {
     if (this.state === "playing" || this.state === "paused" || this.state === "gameover") {
       this.transition(() => {
+        this.prepareRunScoring();
         this.active = this.game;
         this.game.reset();
         this.state = "playing";
@@ -646,6 +776,9 @@ export class App {
         this.resetHudCache();
         this.showHint();
         this.showSkinPerk();
+        if (this.runNonScoring) {
+          this.toast("АДМИН-ЗАБЕГ · результат не попадёт в лидерборды");
+        }
         this.audio.setDucked(false);
         this.audio.sfx("start");
       });
@@ -658,6 +791,9 @@ export class App {
     this.showScreens(["hud", "pause"]);
     this.audio.setDucked(true);
     this.audio.sfx("click");
+    // если статус сняли в облаке, панель должна погаснуть при паузе
+    this.refreshAccountRole();
+    this.refreshAdminPanel();
   }
 
   resume() {
@@ -747,7 +883,8 @@ export class App {
 
   handleGameOver(stats, type = "crash") {
     if (this.state !== "playing" && this.state !== "ending") return;
-    const isRecord = this.settings.submitScore(stats.score);
+    const scoring = !this.runNonScoring;
+    const isRecord = scoring ? this.settings.submitScore(stats.score) : false;
     this.state = "gameover";
     this.showScreens(["hud", "gameover"]);
     this.dom.hudBoost.hidden = true;
@@ -794,13 +931,17 @@ export class App {
     this.dom.overOnline.className = "over-online";
 
     // монеты забега падают в аккаунт: они копятся, тратятся в магазине
-    // и именно они уходят в колонку «Монеты» онлайн-таблицы
-    this.profile.addRun({
-      score: stats.score,
-      coins: stats.coins,
-      distance: stats.distance,
-      chips: stats.coins,
-    });
+    // и именно они уходят в колонку «Монеты» онлайн-таблицы. Админ-забег
+    // не должен незаметно улучшать аккаунт, иначе следующий честный
+    // результат отправил бы начитерские монеты в сеть.
+    if (scoring) {
+      this.profile.addRun({
+        score: stats.score,
+        coins: stats.coins,
+        distance: stats.distance,
+        chips: stats.coins,
+      });
+    }
     this.syncProfileUI();
     this.submitRun(stats);
     this.syncScreenScroll();
@@ -815,6 +956,18 @@ export class App {
     const text = this.dom.overOnlineText;
     if (stats.score <= 0) {
       box.hidden = true;
+      return;
+    }
+
+    if (this.runNonScoring) {
+      if (this.leaderboard.enabled) {
+        box.hidden = false;
+        box.className = "over-online warn";
+        text.textContent = "АДМИН-ЗАБЕГ · не отправлен в лидерборды";
+      } else {
+        box.hidden = true;
+      }
+      this.syncScreenScroll();
       return;
     }
 
@@ -981,14 +1134,21 @@ export class App {
     this.refreshDevTools();
   }
 
-  /** Кнопки инструментов видны только аккаунтам с меткой разработчика. */
+  /** Контент-редакторы — только разработчикам, панель — админам тоже. */
   refreshDevTools() {
+    const dev = this.isDeveloper();
     if (this.dom.changelogEditBtn) {
-      this.dom.changelogEditBtn.hidden = !this.isDeveloper();
+      this.dom.changelogEditBtn.hidden = !dev;
     }
     if (this.dom.skinEditorBtn) {
-      this.dom.skinEditorBtn.hidden = !this.isDeveloper();
+      this.dom.skinEditorBtn.hidden = !dev;
     }
+    const panelAllowed = dev || this.isAdmin();
+    this.dom.adminButtons?.forEach((button) => {
+      button.hidden = !panelAllowed;
+    });
+    if (!panelAllowed && this.adminPanelOpen) this.closeAdminPanel();
+    this.refreshAdminPanel();
   }
 
   /* ---------- общие элементы форм редактора ---------- */
@@ -1208,7 +1368,8 @@ export class App {
     const list = normalizeCustomSkins(raw);
     setCustomSkins(list);
     this.skinsResolved = true;
-    // профиль мог хранить удалённый кастомный скин — вернёмся к классике
+    // удалённый кастомный скин не должен оставаться ни в профиле, ни в админ-обходе
+    if (this.adminSkinId && !isKnownSkin(this.adminSkinId)) this.adminSkinId = "";
     this.applySkins();
     if (this.state === "shop") this.renderShop();
   }
@@ -1237,22 +1398,60 @@ export class App {
       this.renderShop();
       this.syncProfileUI();
       this.refreshCustomSkins();
+      this.refreshAccountRole();
     };
     if (this.state === "menu") show();
     else this.transition(show);
   }
 
+  /**
+   * Скин текущего забега. Админ может надеть недоступный скин из магазина:
+   * это локальный обход, покупка в профиль не записывается.
+   */
+  currentSkinId() {
+    if (this.adminSkinId && this.isAdminMode() && isKnownSkin(this.adminSkinId)) {
+      return this.adminSkinId;
+    }
+    return this.profile.get("skin") || "classic";
+  }
+
   /** Перекрашивает раннера в меню и в забеге в выбранный скин. */
   applySkins() {
-    let id = this.profile.get("skin");
+    let id = this.currentSkinId();
     if (!isKnownSkin(id)) {
       // пока облако не ответило, кастомный скин может быть ещё не загружен:
       // выбор не затираем, но рисуем классику
-      if (this.skinsResolved) this.profile.select("classic");
+      if (this.skinsResolved) {
+        this.profile.select("classic");
+        this.adminSkinId = "";
+      }
       id = "classic";
     }
     if (this.menu?.runner) applySkin(this.menu.runner, id);
     if (this.game?.runner) applySkin(this.game.runner, id);
+  }
+
+  useAdminSkin(id) {
+    if (!this.isAdminMode()) {
+      this.toast("Сначала включите админ-панель");
+      return;
+    }
+    const skin = findSkin(id);
+    if (!skin) return;
+    this.adminSkinId = skin.id;
+    this.markAdminCheat();
+    this.applySkins();
+    this.audio.sfx("record");
+    this.toast(`АДМИН-СКИН «${skin.name}» · результат не в зачёт`);
+    this.renderShop();
+  }
+
+  clearAdminSkin() {
+    if (!this.adminSkinId) return;
+    this.adminSkinId = "";
+    this.applySkins();
+    this.toast("Админ-скин снят · снова выбран скин профиля");
+    this.renderShop();
   }
 
   buySkin(id) {
@@ -1265,6 +1464,7 @@ export class App {
       }
       return;
     }
+    this.adminSkinId = "";
     this.applySkins();
     this.audio.sfx("record");
     this.toast(`Скин «${skin.name}» куплен и надет`);
@@ -1281,6 +1481,7 @@ export class App {
     }
     if (!this.profile.owns(skin.id)) return;
     if (!this.profile.select(skin.id).ok) return;
+    this.adminSkinId = "";
     this.applySkins();
     this.toast(`Скин: ${skin.name}`);
     this.renderShop();
@@ -1295,14 +1496,17 @@ export class App {
     const bank = this.profile.get("bank");
     const fragment = document.createDocumentFragment();
 
+    const adminMode = this.isAdminMode();
     for (const skin of SKINS) {
       const owned = this.profile.owns(skin.id);
-      const active = this.profile.get("skin") === skin.id;
+      const adminActive = adminMode && this.adminSkinId === skin.id;
+      const active = this.currentSkinId() === skin.id;
 
       const card = document.createElement("article");
       card.className = "skin-card";
       if (active) card.classList.add("active");
       if (owned) card.classList.add("owned");
+      if (adminActive) card.classList.add("admin-active");
 
       const swatch = document.createElement("div");
       swatch.className = "skin-swatch";
@@ -1331,7 +1535,11 @@ export class App {
       action.type = "button";
       action.className = "btn btn-sm";
 
-      if (active) {
+      if (adminActive) {
+        action.classList.add("btn-ghost");
+        action.dataset.action = "admin-skin-clear";
+        action.textContent = "Снять АДМИН";
+      } else if (active) {
         action.classList.add("btn-ghost");
         action.textContent = "Надет";
         action.disabled = true;
@@ -1358,11 +1566,33 @@ export class App {
 
       const price = document.createElement("span");
       price.className = "skin-price";
-      price.textContent = owned ? "куплено" : skin.price > 0 ? `${formatNumber(skin.price)} монет` : "бесплатно";
+      price.textContent = adminActive
+        ? "АДМИН · не в зачёт"
+        : owned
+          ? "куплено"
+          : skin.price > 0
+            ? `${formatNumber(skin.price)} монет`
+            : "бесплатно";
+
+      const actions = document.createElement("div");
+      actions.className = "skin-actions";
+      actions.append(action);
+
+      // недоступный платный скин можно надеть админской кнопкой
+      if (adminMode && !owned && skin.price > 0 && !adminActive) {
+        const adminButton = document.createElement("button");
+        adminButton.type = "button";
+        adminButton.className = "btn btn-ghost btn-sm admin-skin-btn";
+        adminButton.dataset.action = "admin-skin";
+        adminButton.dataset.skin = skin.id;
+        adminButton.textContent = "🕹️ АДМИН";
+        adminButton.title = "Надеть без покупки — только для админ-панели, не в зачёт";
+        actions.append(adminButton);
+      }
 
       const foot = document.createElement("div");
       foot.className = "skin-foot";
-      foot.append(price, action);
+      foot.append(price, actions);
 
       card.append(swatch, body, foot);
       fragment.append(card);
@@ -1856,17 +2086,23 @@ export class App {
     this.dom.recordsList.textContent = "";
 
     // 100 строк: их хватает и на показ топ-20, и на поиск места игрока
-    const [res, devMap] = await Promise.all([
+    const [res, roleMap] = await Promise.all([
       this.leaderboard.top(100, field),
-      this.leaderboard.devFlags(),
+      this.leaderboard.roleFlags(),
     ]);
     if (token !== this.recordsToken || this.state !== "records") return;
 
+    this.roleMap = roleMap;
+    this.syncSelfRole(roleMap);
     const all = res.scores || [];
     const scores = all.slice(0, 20);
-    // метки разработчиков живут отдельно от очков — подмешиваем их к строкам
+    // ранги живут отдельно от очков — подмешиваем их к строкам
     scores.forEach((entry) => {
-      entry.dev = Boolean(devMap.get(entry.player || playerKey(entry.name)) || entry.dev);
+      const key = entry.player || playerKey(entry.name);
+      const info = roleMap.get(key);
+      entry.role = info?.role || (entry.dev ? ROLE_DEVELOPER : ROLE_NONE);
+      entry.grantedBy = info?.grantedBy || "";
+      entry.dev = entry.role === ROLE_DEVELOPER;
     });
     this.recordsData = scores;
     const name = getName() || "";
@@ -1930,7 +2166,7 @@ export class App {
     if (!scores.length) return;
     const field = this.sortField;
     const me = (getName() || "").toLowerCase();
-    const canMark = this.isBadgeAdmin();
+    const canManage = this.canManageRoles();
 
     const cell = (value, key, unit = "") => {
       const span = document.createElement("span");
@@ -1960,27 +2196,50 @@ export class App {
       playerName.textContent = entry.name;
       nameRow.append(playerName);
 
-      if (entry.dev) {
+      const playerId = entry.player || playerKey(entry.name);
+      const displayRole =
+        playerId === "olegus202" ? ROLE_DEVELOPER : entry.role || ROLE_NONE;
+
+      if (displayRole) {
         const badge = document.createElement("span");
-        badge.className = "dev-badge";
-        badge.textContent = "🛠️";
-        badge.title = "Разработчик";
-        badge.setAttribute("aria-label", "Разработчик");
+        badge.className = `dev-badge role-${displayRole}`;
+        badge.textContent = roleBadge(displayRole);
+        badge.title = roleLabel(displayRole);
+        badge.setAttribute("aria-label", roleLabel(displayRole));
         nameRow.append(badge);
       }
 
-      if (canMark) {
-        const toggle = document.createElement("button");
-        const decorated = Boolean(entry.dev);
-        toggle.type = "button";
-        toggle.className = decorated ? "dev-toggle is-on" : "dev-toggle";
-        toggle.dataset.action = "toggle-dev";
-        toggle.dataset.player = entry.player || playerKey(entry.name);
-        toggle.dataset.dev = decorated ? "1" : "0";
-        toggle.textContent = "🛠️";
-        toggle.title = decorated ? "Снять метку разработчика" : "Отметить как разработчика";
-        toggle.setAttribute("aria-label", toggle.title);
-        nameRow.append(toggle);
+      if (canManage) {
+        const select = document.createElement("select");
+        select.className = "role-select";
+        select.dataset.rolePlayer = playerId;
+        select.dataset.roleCurrent = displayRole;
+        select.title = "Статус игрока";
+        select.setAttribute("aria-label", `Статус игрока ${entry.name}`);
+        [
+          [ROLE_NONE, "—"],
+          [ROLE_ADMIN, "🕹️"],
+          [ROLE_DEVELOPER, "🛠️"],
+        ].forEach(([value, label]) => {
+          const option = document.createElement("option");
+          option.value = value;
+          option.textContent = label;
+          if (value === ROLE_DEVELOPER && !this.isOlegus202()) option.disabled = true;
+          select.append(option);
+        });
+        select.value = displayRole;
+        const protectedRole =
+          playerId === "olegus202" ||
+          (entry.grantedBy === "olegus202" && !this.isOlegus202()) ||
+          (displayRole === ROLE_DEVELOPER && !this.isOlegus202());
+        select.disabled = protectedRole;
+        if (protectedRole) {
+          select.title =
+            playerId === "olegus202"
+              ? "Статус olegus202 изменить нельзя"
+              : "Этот статус может изменить только olegus202";
+        }
+        nameRow.append(select);
       }
 
       player.append(nameRow);
@@ -2123,9 +2382,7 @@ export class App {
     this.authUnlocked = false;
     this.authOffline = false;
     this.pendingPasswordChange = false;
-    this.devStatus = false;
-    this.accountRowDev = false;
-    this.refreshDevTools();
+    this.resetRoleState();
     if (!this.leaderboard.enabled) return;
     window.setTimeout(() => {
       if (!this.nameModal && !this.accountModal) this.openAccountModal("auto");
@@ -2137,17 +2394,115 @@ export class App {
     return Boolean(name) && this.authUnlocked && this.authUser === playerKey(name);
   }
 
-  /** Метку разработчика может ставить только olegus202. */
-  isBadgeAdmin() {
+  /** olegus202 — владелец проекта, его статус защищён от снятия. */
+  isOlegus202() {
     return this.isAccountUnlocked() && playerKey(getName()) === "olegus202";
   }
 
-  /**
-   * Инструменты контента доступны любому аккаунту с меткой разработчика:
-   * olegus202 выдаёт её в лидербордах.
-   */
+  /** Старое имя оставлено для совместимости: роли меняет только olegus202. */
+  isBadgeAdmin() {
+    return this.isOlegus202();
+  }
+
   isDeveloper() {
-    return this.isAccountUnlocked() && this.devStatus;
+    return (
+      this.isAccountUnlocked() &&
+      (this.roleStatus === ROLE_DEVELOPER || this.isOlegus202())
+    );
+  }
+
+  isAdmin() {
+    return this.isAccountUnlocked() && this.roleStatus === ROLE_ADMIN;
+  }
+
+  /**
+   * Админ-режим: у разработчика всегда включён, админ включает его сам.
+   * Если статус сняли, оба метода возвращают false — панель гаснет.
+   */
+  isAdminMode() {
+    return this.isDeveloper() || (this.isAdmin() && this.adminPanelOn);
+  }
+
+  canManageRoles() {
+    return this.isDeveloper();
+  }
+
+  resetRoleState() {
+    this.roleStatus = ROLE_NONE;
+    this.accountRowRole = ROLE_NONE;
+    this.accountRowGrantedBy = "";
+    this.roleMap = new Map();
+    this.adminPanelOpen = false;
+    this.adminPanelOn = false;
+    this.adminSkinId = "";
+    this.runNonScoring = false;
+    this.applySkins();
+    this.refreshDevTools();
+  }
+
+  /** Если статус сняли/выдали в облаке, панель реагирует без перезахода. */
+  syncSelfRole(roleMap) {
+    if (!this.isAccountUnlocked() || this.isOlegus202()) return;
+    const self = playerKey(getName());
+    const info = roleMap.get(self);
+    const next = info?.role || ROLE_NONE;
+    if (next === this.roleStatus) return;
+    this.roleStatus = next;
+    this.accountRowRole = next;
+    this.accountRowGrantedBy = info?.grantedBy || "";
+    this.adminPanelOn = false;
+    this.adminSkinId = "";
+    this.applySkins();
+    this.refreshDevTools();
+    if (this.adminPanelOpen) {
+      this.closeAdminPanel();
+      this.toast("Статус изменился — админ-панель выключена");
+    }
+    if (this.state === "shop") this.renderShop();
+    if (this.state === "changelog") this.renderChangelog();
+  }
+
+  async refreshAccountRole() {
+    if (!this.leaderboard.enabled || !this.isAccountUnlocked()) return;
+    if (this.isOlegus202()) {
+      this.roleStatus = ROLE_DEVELOPER;
+      this.refreshDevTools();
+      return;
+    }
+    const res = await this.leaderboard.account(getName());
+    if (!res.ok) return;
+    const next = res.row?.role || ROLE_NONE;
+    if (next === this.roleStatus) return;
+    this.roleStatus = next;
+    this.accountRowRole = next;
+    this.accountRowGrantedBy = res.row?.grantedBy || "";
+    this.adminPanelOn = false;
+    this.adminSkinId = "";
+    this.applySkins();
+    this.refreshDevTools();
+    if (this.adminPanelOpen) {
+      this.closeAdminPanel();
+      this.toast(
+        next ? "Статус обновлён — панель снова доступна" : "Статус снят — админ-панель выключена"
+      );
+    }
+    if (this.state === "shop") this.renderShop();
+    if (this.state === "changelog") this.renderChangelog();
+    if (this.state === "records") this.loadRecords();
+  }
+
+  prepareRunScoring() {
+    if (this.isDeveloper()) {
+      this.runNonScoring = !this.devRunCounts;
+    } else if (this.isAdmin()) {
+      this.runNonScoring = this.adminPanelOn;
+    } else {
+      this.runNonScoring = false;
+    }
+  }
+
+  markAdminCheat() {
+    if (this.isAdmin()) this.runNonScoring = true;
   }
 
   async openAccountModal(mode = "auto") {
@@ -2204,9 +2559,12 @@ export class App {
 
   showAccountModal(mode, row, { offline = false, error = "", busy = false } = {}) {
     const name = getName();
-    // статус разработчика запоминаем из только что прочитанной строки,
-    // но применяем только после успешного входа
-    if (row) this.accountRowDev = Boolean(row.dev);
+    // роль запоминаем из только что прочитанной строки, но применяем
+    // только после успешного входа
+    if (row) {
+      this.accountRowRole = row.role || normalizeRole(row);
+      this.accountRowGrantedBy = row.grantedBy || "";
+    }
     this.accountModal = {
       mode,
       row: row ?? this.accountModal?.row ?? null,
@@ -2311,9 +2669,7 @@ export class App {
     this.closeAccountModal(true);
     this.authUser = "";
     this.authUnlocked = false;
-    this.devStatus = false;
-    this.accountRowDev = false;
-    this.refreshDevTools();
+    this.resetRoleState();
     window.setTimeout(() => {
       this.openNameModal(false, () => {
         window.setTimeout(() => {
@@ -2478,7 +2834,13 @@ export class App {
     this.authUnlocked = true;
     this.authOffline = false;
     this.pendingPasswordChange = false;
-    this.devStatus = Boolean(this.accountRowDev);
+    this.roleStatus =
+      playerKey(name) === "olegus202"
+        ? ROLE_DEVELOPER
+        : this.accountRowRole || ROLE_NONE;
+    this.adminPanelOn = false;
+    this.adminSkinId = "";
+    this.applySkins();
     this.refreshDevTools();
     if (this.state === "records") this.loadRecords();
     if (this.state === "changelog") this.renderChangelog();
@@ -2505,33 +2867,482 @@ export class App {
     }
   }
 
-  /** Метка разработчика: только для olegus202, видна всем игрокам. */
-  async toggleDev(player, next) {
-    if (!this.isBadgeAdmin()) {
-      this.toast("Метку разработчика может ставить только olegus202");
+  /* ================================================================ */
+  /*  Роли: разработчик назначает админов, olegus202 — всех             */
+  /* ================================================================ */
+
+  async changeRole(player, next, select = null) {
+    const resetSelect = () => {
+      if (select) select.value = select.dataset.roleCurrent || ROLE_NONE;
+    };
+    if (!this.canManageRoles()) {
+      this.toast("Роли меняют только разработчики");
+      resetSelect();
       return;
     }
     if (!player) return;
-    const res = await this.leaderboard.setDev(player, next);
-    if (!res.ok) {
-      this.toast(`Не удалось сохранить метку: ${res.detail || "нет связи с облаком"}`);
+    const target = playerKey(player);
+    const clean = [ROLE_NONE, ROLE_ADMIN, ROLE_DEVELOPER].includes(next)
+      ? next
+      : ROLE_NONE;
+    if (target === "olegus202") {
+      this.toast("Статус olegus202 изменить нельзя");
+      resetSelect();
       return;
     }
-    const entry = (this.recordsData || []).find(
-      (row) => (row.player || playerKey(row.name)) === player
-    );
-    if (entry) entry.dev = next;
 
-    // если olegus202 пометил сам себя, инструменты доступны сразу, без входа
-    if (player === playerKey(getName())) {
-      this.devStatus = Boolean(next);
+    const info = this.roleMap.get(target) || { role: ROLE_NONE, grantedBy: "" };
+    if (clean === info.role) return;
+
+    if (!this.isOlegus202()) {
+      if (info.role === ROLE_DEVELOPER || clean === ROLE_DEVELOPER) {
+        this.toast("Назначать и снимать разработчиков может только olegus202");
+        resetSelect();
+        return;
+      }
+      if (info.grantedBy === "olegus202") {
+        this.toast("Этот статус назначен olegus202 — изменить может только он");
+        resetSelect();
+        return;
+      }
+    }
+
+    if (select) select.disabled = true;
+    const actor = playerKey(getName());
+    const res = await this.leaderboard.setRole(target, clean, actor);
+    if (select) select.disabled = false;
+    if (!res.ok) {
+      this.toast(`Не удалось сохранить роль: ${res.detail || "нет связи с облаком"}`);
+      resetSelect();
+      return;
+    }
+
+    if (clean === ROLE_NONE) {
+      this.roleMap.delete(target);
+    } else {
+      this.roleMap.set(target, { role: clean, grantedBy: actor });
+    }
+
+    if (target === actor) {
+      this.roleStatus = clean;
+      this.accountRowRole = this.roleStatus;
+      this.accountRowGrantedBy = actor;
+      this.adminPanelOn = false;
+      this.adminSkinId = "";
+      this.applySkins();
       this.refreshDevTools();
-      if (this.state === "changelog") this.renderChangelog();
-      if (this.state === "shop") this.renderShop();
     }
 
     this.renderRecords();
-    this.toast(next ? "Метка разработчика поставлена" : "Метка разработчика снята");
+    if (this.state === "changelog") this.renderChangelog();
+    if (this.state === "shop") this.renderShop();
+    this.refreshAdminPanel();
+    this.toast(
+      clean === ROLE_DEVELOPER
+        ? "Назначен разработчик"
+        : clean === ROLE_ADMIN
+          ? "Назначен админ"
+          : "Статус снят"
+    );
+  }
+
+  /* ================================================================ */
+  /*  Админ-панель                                                     */
+  /* ================================================================ */
+
+  async openAdminPanel() {
+    if (!this.isAccountUnlocked()) {
+      this.toast("Войдите в аккаунт, чтобы открыть админ-панель");
+      return;
+    }
+    await this.refreshAccountRole();
+    if (!this.isDeveloper() && !this.isAdmin()) {
+      this.toast("Нужен статус админа или разработчика");
+      return;
+    }
+    this.adminPanelOpen = true;
+    const modal = this.dom.adminPanel;
+    if (!modal) return;
+    this.refreshAdminPanel();
+    if (modal.hidden) {
+      modal.hidden = false;
+      requestAnimationFrame(() => modal.classList.add("in"));
+    } else {
+      modal.classList.add("in");
+    }
+  }
+
+  closeAdminPanel() {
+    this.adminPanelOpen = false;
+    const modal = this.dom.adminPanel;
+    if (!modal) return;
+    modal.classList.remove("in");
+    window.setTimeout(() => {
+      if (!this.adminPanelOpen) modal.hidden = true;
+    }, 220);
+  }
+
+  setAdminPanelOn(next) {
+    if (!this.isAdmin()) {
+      if (this.dom.adminEnabled) this.dom.adminEnabled.checked = this.isDeveloper();
+      return;
+    }
+    this.adminPanelOn = Boolean(next);
+    if (this.adminPanelOn) {
+      this.markAdminCheat();
+      if (this.state === "playing" || this.state === "paused") {
+        this.toast("Админ-панель включена · этот забег не в зачёт");
+      }
+    } else {
+      this.adminSkinId = "";
+      this.applySkins();
+      this.toast("Админ-панель выключена · обычные забеги");
+      if (this.state === "shop") this.renderShop();
+    }
+    this.refreshAdminPanel();
+  }
+
+  setDevRunCounts(next) {
+    this.devRunCounts = Boolean(next);
+    if (this.isDeveloper() && (this.state === "playing" || this.state === "paused")) {
+      this.runNonScoring = !this.devRunCounts;
+      this.toast(
+        this.runNonScoring
+          ? "Этот забег больше не попадёт в лидерборды"
+          : "Этот забег снова идёт в зачёт"
+      );
+    }
+    this.refreshAdminPanel();
+  }
+
+  refreshAdminPanel() {
+    const modal = this.dom.adminPanel;
+    if (!modal) return;
+    const dev = this.isDeveloper();
+    const admin = this.isAdmin();
+    const role = dev ? ROLE_DEVELOPER : admin ? ROLE_ADMIN : ROLE_NONE;
+    if (!role) {
+      if (this.adminPanelOpen) this.closeAdminPanel();
+      return;
+    }
+
+    if (this.dom.adminKicker) {
+      this.dom.adminKicker.textContent = `ADMIN CONSOLE // ${roleLabel(role).toUpperCase()}`;
+    }
+    if (this.dom.adminRoleMark) this.dom.adminRoleMark.textContent = roleBadge(role);
+    if (this.dom.adminRoleLine) {
+      this.dom.adminRoleLine.textContent = dev
+        ? "🛠️ Разработчик · панель включена всегда · забег в зачёт по галочке"
+        : this.adminPanelOn
+          ? "🕹️ Админ · панель включена · забеги не отправляются в сеть"
+          : "🕹️ Админ · панель выключена · обычная игра";
+    }
+
+    if (this.dom.adminEnabled) {
+      this.dom.adminEnabled.checked = dev || this.adminPanelOn;
+      this.dom.adminEnabled.disabled = dev;
+    }
+    if (this.dom.adminEnableLabel) {
+      this.dom.adminEnableLabel.textContent = dev
+        ? "Админ-панель всегда включена (разработчик)"
+        : "Включить админ-панель";
+    }
+    if (this.dom.adminModeNote) {
+      this.dom.adminModeNote.textContent = dev
+        ? "Разработчик может менять лидерборды и контент. Галочка ниже решает, идёт ли текущий забег в зачёт; по умолчанию забег считается."
+        : "Пока панель включена, админские эффекты и админ-скины не меняют лидерборды: забег не отправляется и монеты не начисляются.";
+    }
+
+    const active = this.isAdminMode();
+    const paused = this.state === "paused";
+    if (this.dom.adminPauseNote) {
+      this.dom.adminPauseNote.textContent = !active
+        ? "Включите админ-панель, чтобы использовать ручки."
+        : paused
+          ? "Игра на паузе — можно крутить скорость и выдавать бусты."
+          : "Ручки доступны на экране паузы. Поставьте игру на паузу.";
+    }
+    this.dom.adminPauseSection
+      ?.querySelectorAll("[data-admin-power]")
+      .forEach((button) => {
+        button.disabled = !active || !paused;
+      });
+    if (this.dom.adminSpeed) {
+      this.dom.adminSpeed.disabled = !active || !paused;
+      const value = this.game?.adminSpeedScale || 1;
+      this.dom.adminSpeed.value = String(value);
+      if (this.dom.adminSpeedOut) this.dom.adminSpeedOut.textContent = `×${value.toFixed(1)}`;
+    }
+    if (this.dom.adminDevSection) this.dom.adminDevSection.hidden = !dev;
+    if (this.dom.adminRunCounts) this.dom.adminRunCounts.checked = this.devRunCounts;
+  }
+
+  useAdminPower(kind) {
+    if (!this.isAdminMode()) {
+      this.toast("Админ-панель выключена");
+      return;
+    }
+    if (this.state !== "paused") {
+      this.toast("Ручки доступны только на паузе");
+      return;
+    }
+    this.markAdminCheat();
+    switch (kind) {
+      case "boost":
+        this.game.adminBoost(30);
+        break;
+      case "shield":
+        this.game.adminShield();
+        break;
+      case "magnet":
+        this.game.adminMagnet(30);
+        break;
+      case "double":
+        this.game.adminDouble(30);
+        break;
+      case "shake":
+        this.game.adminShake(1.8);
+        break;
+      case "reset":
+        this.game.adminReset();
+        break;
+      default:
+        break;
+    }
+    this.refreshAdminPanel();
+  }
+
+  /* ================================================================ */
+  /*  Редактор лидербордов: content/leaderboard поверх scores           */
+  /* ================================================================ */
+
+  async openLeaderboardEditor() {
+    if (!this.isDeveloper()) {
+      this.toast("Нужен статус разработчика");
+      return;
+    }
+    this.leaderboardEditorOpen = true;
+    const modal = this.dom.leaderboardEditor;
+    if (modal) {
+      if (modal.hidden) {
+        modal.hidden = false;
+        requestAnimationFrame(() => modal.classList.add("in"));
+      } else {
+        modal.classList.add("in");
+      }
+    }
+    await this.loadLeaderboardEditor();
+  }
+
+  closeLeaderboardEditor() {
+    this.leaderboardEditorOpen = false;
+    const modal = this.dom.leaderboardEditor;
+    if (!modal) return;
+    modal.classList.remove("in");
+    window.setTimeout(() => {
+      if (!this.leaderboardEditorOpen) modal.hidden = true;
+    }, 220);
+  }
+
+  async loadLeaderboardEditor() {
+    if (!this.leaderboardEditorOpen || !this.dom.leList) return;
+    this.dom.leList.textContent = "";
+    if (this.dom.leStatus) this.dom.leStatus.textContent = "Загрузка…";
+
+    const [topRes, overridesRes] = await Promise.all([
+      this.leaderboard.top(100, "score", { raw: true }),
+      this.leaderboard.content("leaderboard"),
+    ]);
+    if (!this.leaderboardEditorOpen) return;
+
+    this.leaderboardOverrides =
+      overridesRes.ok &&
+      overridesRes.value &&
+      typeof overridesRes.value === "object" &&
+      !Array.isArray(overridesRes.value)
+        ? { ...overridesRes.value }
+        : {};
+
+    const scores = topRes.scores || [];
+    const seen = new Set();
+    const fragment = document.createDocumentFragment();
+
+    scores.forEach((entry) => {
+      const key = entry.player || playerKey(entry.name);
+      seen.add(key);
+      const patch = this.leaderboardOverrides[key];
+      const shown =
+        patch && !patch.deleted ? { ...entry, ...patch } : entry;
+      fragment.append(this.buildLeaderboardEditorRow(key, shown, patch));
+    });
+
+    // скрытые/правленые строки, которых нет в топ-100, тоже надо вернуть
+    for (const [key, patch] of Object.entries(this.leaderboardOverrides)) {
+      if (seen.has(key) || !patch || typeof patch !== "object") continue;
+      const name = patch.name || key;
+      const row = document.createElement("div");
+      row.className = "le-row le-row-hidden";
+      row.dataset.player = key;
+      row.dataset.name = name;
+      const label = document.createElement("b");
+      label.textContent = name;
+      const note = document.createElement("span");
+      note.textContent = patch.deleted
+        ? "скрыт из таблицы"
+        : "правка вне топ-100";
+      const restore = document.createElement("button");
+      restore.type = "button";
+      restore.className = "btn btn-ghost btn-xs";
+      restore.dataset.action = "le-restore";
+      restore.dataset.player = key;
+      restore.textContent = "Вернуть";
+      row.append(label, note, restore);
+      fragment.append(row);
+    }
+
+    this.dom.leList.append(fragment);
+    if (this.dom.leStatus) {
+      this.dom.leStatus.textContent = topRes.ok
+        ? `Строк: ${scores.length} · правок: ${Object.keys(this.leaderboardOverrides).length}`
+        : "Не удалось загрузить сеть — правки всё равно можно сохранить";
+    }
+  }
+
+  buildLeaderboardEditorRow(key, entry, patch) {
+    const row = document.createElement("div");
+    row.className = "le-row";
+    row.dataset.player = key;
+    row.dataset.name = entry.name;
+
+    const head = document.createElement("div");
+    head.className = "le-head";
+    const name = document.createElement("b");
+    name.textContent = entry.name;
+    const state = document.createElement("span");
+    state.textContent = patch?.deleted
+      ? "скрыт"
+      : patch
+        ? "изменён"
+        : "без правок";
+    head.append(name, state);
+
+    const fields = document.createElement("div");
+    fields.className = "le-fields";
+    [
+      ["score", "Очки"],
+      ["record", "Рекорд"],
+      ["distance", "Дист"],
+      ["coins", "Монеты"],
+      ["chips", "Чипы"],
+    ].forEach(([field, label]) => {
+      const wrap = document.createElement("label");
+      wrap.className = "le-field";
+      const caption = document.createElement("span");
+      caption.textContent = label;
+      const input = document.createElement("input");
+      input.type = "number";
+      input.min = "0";
+      input.step = "1";
+      input.dataset.leField = field;
+      input.value = String(Math.max(0, Math.round(Number(entry[field]) || 0)));
+      wrap.append(caption, input);
+      fields.append(wrap);
+    });
+
+    const actions = document.createElement("div");
+    actions.className = "le-actions";
+    const apply = document.createElement("button");
+    apply.type = "button";
+    apply.className = "btn btn-primary btn-xs";
+    apply.dataset.action = "le-apply";
+    apply.dataset.player = key;
+    apply.textContent = "Применить";
+    const hide = document.createElement("button");
+    hide.type = "button";
+    hide.className = "btn btn-ghost btn-xs";
+    hide.dataset.action = "le-hide";
+    hide.dataset.player = key;
+    hide.textContent = "Скрыть";
+    actions.append(apply, hide);
+    if (patch) {
+      const restore = document.createElement("button");
+      restore.type = "button";
+      restore.className = "btn btn-ghost btn-xs";
+      restore.dataset.action = "le-restore";
+      restore.dataset.player = key;
+      restore.textContent = "Сбросить правку";
+      actions.append(restore);
+    }
+
+    row.append(head, fields, actions);
+    return row;
+  }
+
+  readLeaderboardRow(buttonOrRow) {
+    const row = buttonOrRow?.closest?.(".le-row") || buttonOrRow;
+    if (!row) return null;
+    const values = {};
+    row.querySelectorAll("[data-le-field]").forEach((input) => {
+      values[input.dataset.leField] = Math.max(
+        0,
+        Math.floor(Number(input.value) || 0)
+      );
+    });
+    return {
+      player: row.dataset.player,
+      name: row.dataset.name,
+      values,
+    };
+  }
+
+  async saveLeaderboardPatch(player, patch) {
+    if (!this.isDeveloper() || !player) return;
+    if (this.leaderboardSaving) return;
+    this.leaderboardSaving = true;
+    const res = await this.leaderboard.content("leaderboard");
+    const map =
+      res.ok &&
+      res.value &&
+      typeof res.value === "object" &&
+      !Array.isArray(res.value)
+        ? { ...res.value }
+        : {};
+    if (patch === null) delete map[player];
+    else map[player] = { ...patch, by: playerKey(getName()), ts: Date.now() };
+    const save = await this.leaderboard.setContent("leaderboard", map);
+    this.leaderboardSaving = false;
+    if (!save.ok) {
+      this.toast(`Не удалось сохранить правку: ${save.detail || "нет связи"}`);
+      return;
+    }
+    this.leaderboardOverrides = map;
+    this.toast("Лидерборд обновлён глобально");
+    await this.loadLeaderboardEditor();
+    if (this.state === "records") this.loadRecords();
+  }
+
+  applyLeaderboardRow(button) {
+    const data = this.readLeaderboardRow(button);
+    if (!data) return;
+    this.saveLeaderboardPatch(data.player, {
+      name: data.name,
+      ...data.values,
+    });
+  }
+
+  hideLeaderboardRow(button) {
+    const data = this.readLeaderboardRow(button);
+    if (!data) return;
+    this.saveLeaderboardPatch(data.player, {
+      deleted: true,
+      name: data.name,
+    });
+  }
+
+  restoreLeaderboardRow(button) {
+    const player = button?.dataset?.player;
+    if (!player) return;
+    this.saveLeaderboardPatch(player, null);
   }
 
   /* ================================================================ */

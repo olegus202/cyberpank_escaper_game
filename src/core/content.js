@@ -224,7 +224,15 @@ export const SKIN_FX_DEFS = [
     step: 100,
     def: 0,
   },
-  { key: "sewerShift", label: "Канализация, очки", min: -4000, max: 4000, step: 100, def: 0 },
+  {
+    key: "sewerStartShift",
+    label: "Канализация, начало",
+    min: -4000,
+    max: 4000,
+    step: 100,
+    def: 0,
+  },
+  { key: "sewerShift", label: "Канализация, длина", min: -4000, max: 4000, step: 100, def: 0 },
   { key: "targetGapScale", label: "Мишени, интервал", min: 0.25, max: 10, step: 0.05, def: 1 },
   {
     key: "targetDodge",

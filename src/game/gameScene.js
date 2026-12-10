@@ -246,6 +246,8 @@ export class GameScene {
     this.crashType = null;
     this.elapsed = 0;
     this.speed = START_SPEED;
+    // админская ручка скорости: 1 = обычный забег
+    this.adminSpeedScale = 1;
     this.shake = 0;
     this.crashT = 0;
     this.time = 0;
@@ -315,7 +317,10 @@ export class GameScene {
    * что написано в магазине.
    */
   applySkinFx() {
-    const id = this.app.profile?.get("skin") || "classic";
+    const id =
+      (typeof this.app.currentSkinId === "function" && this.app.currentSkinId()) ||
+      this.app.profile?.get("skin") ||
+      "classic";
     const skin = findSkin(id);
     applySkin(this.runner, skin.id);
     this.skinId = skin.id;
@@ -328,6 +333,7 @@ export class GameScene {
     this.policeAt = POLICE_SCORE + (fx.policeShift || 0);
     this.targetsAt = TARGET_SCORE + (fx.hazardShift || 0);
     this.robocopsAt = ROBOCOP_SCORE + (fx.hazardShift || 0);
+    this.sewerAt = SEWER_ENTRY_SCORE + (fx.sewerStartShift || 0);
     this.sewerLength = SEWER_LENGTH + (fx.sewerShift || 0);
     this.world.shieldGapScale = fx.shieldGapScale || 1;
     // мишени ставятся реже, а часть выстрелов проходит сквозь призрак
@@ -425,6 +431,61 @@ export class GameScene {
     this.doubleCoins = this.doubleDuration || DOUBLE_DURATION;
     this.app.audio.sfx("double");
     this.app.onDoubleStarted();
+  }
+
+  /* ---------------------------------------------------------------- */
+  /*  Админские ручки: работают только из паузы, не трогают облако     */
+  /* ---------------------------------------------------------------- */
+
+  setAdminSpeedScale(scale) {
+    this.adminSpeedScale = clamp(Number(scale) || 1, 0.35, 2.5);
+    return this.adminSpeedScale;
+  }
+
+  adminBoost(seconds = 30) {
+    this.boost = Math.max(this.boost, seconds);
+    this.runner.boost = true;
+    this.app.audio.sfx("boost");
+    this.app.toast(`АДМИН-БУСТ · прыжок ×2 на ${Math.round(seconds)} сек`);
+  }
+
+  adminShield() {
+    this.shield = true;
+    this.runner.setShield(true);
+    this.app.audio.sfx("shield");
+    this.app.toast("АДМИН-ЩИТ · одно столкновение будет поглощено");
+  }
+
+  adminMagnet(seconds = 30) {
+    this.magnet = Math.max(this.magnet, seconds);
+    this.world.magnetActive = true;
+    this.app.audio.sfx("magnet");
+    this.app.toast(`АДМИН-МАГНИТ · монеты притягиваются ${Math.round(seconds)} сек`);
+  }
+
+  adminDouble(seconds = 30) {
+    this.doubleCoins = Math.max(this.doubleCoins, seconds);
+    this.world.doubleCoins = true;
+    this.app.audio.sfx("double");
+    this.app.toast(`АДМИН ×2 · монеты удвоены ${Math.round(seconds)} сек`);
+  }
+
+  adminShake(power = 1.8) {
+    this.shake = Math.max(this.shake, power);
+    this.app.toast("АДМИН-ТРЯСКА · держись");
+  }
+
+  adminReset() {
+    this.adminSpeedScale = 1;
+    this.boost = 0;
+    this.magnet = 0;
+    this.doubleCoins = 0;
+    this.shield = false;
+    this.runner.setShield(false);
+    this.shake = 0;
+    this.world.magnetActive = false;
+    this.world.doubleCoins = false;
+    this.app.toast("АДМИН-ЭФФЕКТЫ СБРОШЕНЫ");
   }
 
   /* ---------------------------------------------------------------- */
@@ -579,7 +640,11 @@ export class GameScene {
 
     if (this.phase === "running") {
       this.elapsed += dt;
-      this.speed = Math.min(MAX_SPEED, START_SPEED + this.elapsed * 0.58);
+      const baseSpeed = Math.min(MAX_SPEED, START_SPEED + this.elapsed * 0.58);
+      this.speed = Math.min(
+        MAX_SPEED * 2,
+        baseSpeed * (this.adminSpeedScale || 1)
+      );
       this.boost = Math.max(0, this.boost - dt);
       this.magnet = Math.max(0, this.magnet - dt);
       this.doubleCoins = Math.max(0, this.doubleCoins - dt);
@@ -629,7 +694,7 @@ export class GameScene {
           this.world.enableRobocops();
           this.app.onRobocopsStart();
         }
-        if (!this.sewerStarted && stats.score >= SEWER_ENTRY_SCORE) {
+        if (!this.sewerStarted && stats.score >= (this.sewerAt || SEWER_ENTRY_SCORE)) {
           this.startSewerEntry();
         } else if (
           this.sewerActive &&

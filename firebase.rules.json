@@ -1,0 +1,24 @@
+{
+  "rules": {
+    "scores": {
+      ".read": true,
+      ".indexOn": ["score", "record", "distance", "coins", "chips"],
+      "$player": {
+        ".write": "newData.exists() && newData.hasChildren(['name','score','record','distance','coins','chips','ts','player']) && newData.child('player').val() === $player && newData.child('name').isString() && newData.child('name').val().length >= 2 && newData.child('name').val().length <= 16 && newData.child('score').isNumber() && newData.child('score').val() >= 0 && newData.child('score').val() <= 999999999 && newData.child('record').isNumber() && (!data.exists() || (!data.child('score').isNumber() || data.child('score').val() < newData.child('score').val()) || (!data.child('record').isNumber() || data.child('record').val() < newData.child('record').val()) || (!data.child('coins').isNumber() || data.child('coins').val() < newData.child('coins').val()) || (!data.child('distance').isNumber() || data.child('distance').val() < newData.child('distance').val()) || (!data.child('chips').isNumber() || data.child('chips').val() < newData.child('chips').val()))"
+      }
+    },
+    "accounts": {
+      ".read": true,
+      "$player": {
+        ".write": true,
+        ".validate": "(newData.hasChildren(['passHash','passSalt']) || newData.hasChild('dev') || newData.hasChild('role')) && (!newData.hasChild('role') || newData.child('role').val() === '' || newData.child('role').val() === 'admin' || newData.child('role').val() === 'developer') && (!newData.hasChild('grantedBy') || newData.child('grantedBy').isString())"
+      }
+    },
+    "content": {
+      ".read": true,
+      "$key": {
+        ".write": true
+      }
+    }
+  }
+}

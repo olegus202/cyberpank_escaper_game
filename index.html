@@ -43,6 +43,9 @@
             <button class="btn" data-action="changelog" type="button">
               <span class="btn-index">05</span><span>Обновления</span>
             </button>
+            <button class="btn btn-admin" data-action="open-admin" type="button" hidden>
+              <span class="btn-index">06</span><span>🕹️ Админ-панель</span>
+            </button>
             <div class="best">
               <span class="best-label">Личный рекорд</span>
               <span class="best-value" data-best>0</span>
@@ -371,6 +374,7 @@
           <button class="btn btn-primary" data-action="resume" type="button">Продолжить</button>
           <button class="btn" data-action="restart" type="button">Заново</button>
           <button class="btn btn-ghost" data-action="to-menu" type="button">В меню</button>
+          <button class="btn btn-admin" data-action="open-admin" type="button" hidden>🕹️ Админ-панель</button>
         </div>
         <div class="panel-foot-note">Esc — продолжить</div>
       </div>
@@ -610,6 +614,113 @@
         <div class="panel-actions">
           <button class="btn btn-primary" id="se-save" data-action="se-save" type="button">Сохранить</button>
           <button class="btn btn-ghost" data-action="se-close" type="button">Закрыть</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= АДМИН-ПАНЕЛЬ ================= -->
+    <div class="modal" id="admin-panel" hidden>
+      <div class="panel editor-panel admin-panel" role="dialog" aria-modal="true" aria-labelledby="admin-title">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker" id="admin-kicker">ADMIN CONSOLE // ROLE</span>
+            <h2 id="admin-title">Админ-панель</h2>
+          </div>
+          <div class="panel-mark" id="admin-role-mark">🕹️</div>
+        </header>
+
+        <div class="admin-role-line" id="admin-role-line"></div>
+
+        <div class="editor-scroll">
+          <div class="editor-section">
+            <div class="editor-section-title">Режим</div>
+            <label class="switch-row admin-enable-row">
+              <input type="checkbox" id="admin-enabled" />
+              <span class="switch" aria-hidden="true"></span>
+              <span id="admin-enable-label">Включить админ-панель</span>
+            </label>
+            <p class="editor-note" id="admin-mode-note"></p>
+          </div>
+
+          <div class="editor-section" id="admin-pause-section">
+            <div class="editor-section-title">Забавное на паузе</div>
+            <p class="editor-note" id="admin-pause-note"></p>
+            <label class="admin-range">
+              <span>Скорость <output id="admin-speed-out">×1.0</output></span>
+              <input type="range" id="admin-speed" min="0.5" max="2.5" step="0.1" value="1" />
+            </label>
+            <div class="admin-actions">
+              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-boost" data-admin-power>⚡ Буст</button>
+              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-shield" data-admin-power>🛡 Щит</button>
+              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-magnet" data-admin-power>🧲 Магнит</button>
+              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-double" data-admin-power>×2 Монеты</button>
+              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-shake" data-admin-power>💥 Тряска</button>
+              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-reset" data-admin-power>Сброс</button>
+            </div>
+          </div>
+
+          <div class="editor-section">
+            <div class="editor-section-title">Скины</div>
+            <p class="editor-note">
+              В магазине у недоступных скинов появится кнопка «🕹️ АДМИН»: скин надевается
+              без покупки и не меняет профиль.
+            </p>
+            <div class="admin-actions">
+              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-open-shop">Открыть магазин</button>
+              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-skin-clear">Снять админ-скин</button>
+            </div>
+          </div>
+
+          <div class="editor-section" id="admin-dev-section">
+            <div class="editor-section-title">Разработчик</div>
+            <label class="switch-row">
+              <input type="checkbox" id="admin-run-counts" checked />
+              <span class="switch" aria-hidden="true"></span>
+              <span>Текущий и следующие забеги идут в зачёт</span>
+            </label>
+            <p class="editor-note">
+              Снимите галочку, чтобы тестировать читы без записи в лидерборды.
+              У админа зачёт отключается автоматически, пока панель включена.
+            </p>
+            <div class="admin-actions">
+              <button class="btn btn-ghost btn-xs" type="button" data-action="open-leaderboard-editor">Редактор лидербордов</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-actions">
+          <button class="btn btn-primary" type="button" data-action="close-admin">Закрыть</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= РЕДАКТОР ЛИДЕРБОРДОВ ================= -->
+    <div class="modal" id="leaderboard-editor" hidden>
+      <div class="panel editor-panel leaderboard-editor-panel" role="dialog" aria-modal="true" aria-labelledby="le-title">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker">DEV TOOLS // GLOBAL RANKING</span>
+            <h2 id="le-title">Лидерборды</h2>
+          </div>
+          <div class="panel-mark">🛠️</div>
+        </header>
+
+        <div class="editor-scroll">
+          <p class="editor-note">
+            Правки сохраняются в <code>content/leaderboard</code> и накладываются
+            поверх таблицы у всех игроков. Сами строки <code>scores</code> не
+            перезаписываются, поэтому обычные правила Firebase остаются строгими.
+          </p>
+          <div class="editor-section">
+            <div class="editor-section-title">Строки</div>
+            <div class="le-list" id="le-list"></div>
+            <div class="le-status" id="le-status"></div>
+          </div>
+        </div>
+
+        <div class="panel-actions">
+          <button class="btn btn-ghost btn-sm" type="button" data-action="le-refresh">Обновить</button>
+          <button class="btn btn-primary btn-sm" type="button" data-action="le-close">Закрыть</button>
         </div>
       </div>
     </div>

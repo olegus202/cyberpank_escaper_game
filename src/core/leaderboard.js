@@ -1,5 +1,6 @@
 import { LEADERBOARD_CONFIG } from "../config.js";
 import { createSalt, hashPassword } from "./password.js";
+import { normalizeRole, ROLE_DEVELOPER } from "./roles.js";
 
 /**
  * Онлайн-таблица рекордов для статической игры (GitHub Pages).
@@ -176,6 +177,47 @@ function dedupeByPlayer(list, field = "score") {
   return [...best.values()].sort(compareBy(field));
 }
 
+/**
+ * Правки лидерборда от разработчиков. Они лежат в `content/leaderboard`
+ * (а не в самих очках), поэтому обычные правила `scores` не ослабляются:
+ * клиент накладывает правку поверх загруженных строк.
+ *
+ * Формат: { [playerKey]: { deleted: true, name } | { score, record, ... } }.
+ */
+function applyLeaderboardOverrides(scores, overrides) {
+  if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) {
+    return scores;
+  }
+  const byPlayer = new Map();
+  for (const entry of scores) {
+    byPlayer.set(entry.player || playerKey(entry.name), entry);
+  }
+
+  for (const [rawKey, patch] of Object.entries(overrides)) {
+    const key = playerKey(rawKey);
+    if (!key || !patch || typeof patch !== "object") continue;
+    if (patch.deleted) {
+      byPlayer.delete(key);
+      continue;
+    }
+    const current = byPlayer.get(key);
+    if (!current) continue;
+
+    const merged = { ...current };
+    for (const field of ["score", "record", "distance", "coins", "chips"]) {
+      if (patch[field] !== undefined) merged[field] = patch[field];
+    }
+    if (typeof patch.name === "string" && sanitizeName(patch.name)) {
+      merged.name = sanitizeName(patch.name);
+    }
+    const normalized = normalizeEntry(merged);
+    if (normalized) byPlayer.set(key, normalized);
+    else byPlayer.delete(key);
+  }
+
+  return [...byPlayer.values()];
+}
+
 /** Место игрока в уже отсортированном списке (1-based) или 0. */
 export function rankOf(scores, name) {
   const key = playerKey(name);
@@ -310,10 +352,13 @@ class FirebaseBackend {
   async account(name) {
     const data = await fetchJSON(this.accountURL(name));
     if (!data || typeof data !== "object") return null;
+    const role = normalizeRole(data);
     return {
       passHash: String(data.passHash || ""),
       passSalt: String(data.passSalt || ""),
-      dev: Boolean(data.dev),
+      dev: role === ROLE_DEVELOPER,
+      role,
+      grantedBy: String(data.grantedBy || ""),
     };
   }
 
@@ -325,20 +370,27 @@ class FirebaseBackend {
     });
   }
 
-  async setDev(name, dev) {
+  async setRole(name, role, grantedBy) {
     await fetchJSON(this.accountURL(name), {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ dev: Boolean(dev) }),
+      body: JSON.stringify({
+        role: role || "",
+        dev: role === ROLE_DEVELOPER,
+        grantedBy: grantedBy || "",
+      }),
     });
   }
 
-  async devFlags() {
+  async roleFlags() {
     const data = await fetchJSON(`${this.url}/accounts.json`);
     const map = new Map();
     if (!data || typeof data !== "object") return map;
     for (const [key, row] of Object.entries(data)) {
-      if (row && row.dev) map.set(key, true);
+      if (!row || typeof row !== "object") continue;
+      const role = normalizeRole(row);
+      if (!role) continue;
+      map.set(key, { role, grantedBy: String(row.grantedBy || "") });
     }
     return map;
   }
@@ -410,13 +462,29 @@ class SupabaseBackend {
 
   async account(name) {
     const key = encodeURIComponent(playerKey(name));
-    const query = `select=pass_hash,pass_salt,dev&player=eq.${key}&limit=1`;
-    const data = await fetchJSON(`${this.url}/rest/v1/accounts?${query}`, { headers: this.headers });
+    const base = `player=eq.${key}&limit=1`;
+    let data;
+    try {
+      data = await fetchJSON(
+        `${this.url}/rest/v1/accounts?select=pass_hash,pass_salt,dev,role,granted_by&${base}`,
+        { headers: this.headers }
+      );
+    } catch (error) {
+      // старые таблицы без колонок role/granted_by продолжают работать
+      if (error.status !== 400) throw error;
+      data = await fetchJSON(
+        `${this.url}/rest/v1/accounts?select=pass_hash,pass_salt,dev&${base}`,
+        { headers: this.headers }
+      );
+    }
     if (!Array.isArray(data) || !data.length) return null;
+    const role = normalizeRole({ dev: data[0].dev, role: data[0].role });
     return {
       passHash: String(data[0].pass_hash || ""),
       passSalt: String(data[0].pass_salt || ""),
-      dev: Boolean(data[0].dev),
+      dev: role === ROLE_DEVELOPER,
+      role,
+      grantedBy: String(data[0].granted_by || ""),
     };
   }
 
@@ -440,17 +508,39 @@ class SupabaseBackend {
     });
   }
 
-  async setDev(name, dev) {
-    await this.accountUpsert({ player: playerKey(name), dev: Boolean(dev) });
+  async setRole(name, role, grantedBy) {
+    await this.accountUpsert({
+      player: playerKey(name),
+      role: role || "",
+      dev: role === ROLE_DEVELOPER,
+      granted_by: grantedBy || "",
+    });
   }
 
-  async devFlags() {
-    const query = "select=player,dev&dev=is.true&limit=1000";
-    const data = await fetchJSON(`${this.url}/rest/v1/accounts?${query}`, { headers: this.headers });
+  async roleFlags() {
+    let data;
+    try {
+      data = await fetchJSON(
+        `${this.url}/rest/v1/accounts?select=player,dev,role,granted_by&limit=1000`,
+        { headers: this.headers }
+      );
+    } catch (error) {
+      if (error.status !== 400) throw error;
+      data = await fetchJSON(
+        `${this.url}/rest/v1/accounts?select=player,dev&limit=1000`,
+        { headers: this.headers }
+      );
+    }
     const map = new Map();
     if (!Array.isArray(data)) return map;
     for (const row of data) {
-      if (row && row.player) map.set(String(row.player), true);
+      if (!row || !row.player) continue;
+      const role = normalizeRole({ dev: row.dev, role: row.role });
+      if (!role) continue;
+      map.set(String(row.player), {
+        role,
+        grantedBy: String(row.granted_by || ""),
+      });
     }
     return map;
   }
@@ -555,24 +645,39 @@ export class Leaderboard {
     }
   }
 
-  async setDev(name, dev) {
+  async setRole(name, role, grantedBy = "") {
     if (!this.backend) return { ok: false, reason: "off" };
     try {
-      await this.backend.setDev(name, Boolean(dev));
+      await this.backend.setRole(name, role, grantedBy);
       return { ok: true };
     } catch (error) {
       return failure(error);
     }
   }
 
-  /** Map<playerKey, true> для отмеченных разработчиков. */
-  async devFlags() {
+  /** Старый вызов: оставлен для совместимости, ставит/снимает разработчика. */
+  async setDev(name, dev) {
+    return this.setRole(name, dev ? ROLE_DEVELOPER : "", "");
+  }
+
+  /** Map<playerKey, { role, grantedBy }> для админов и разработчиков. */
+  async roleFlags() {
     if (!this.backend) return new Map();
     try {
-      return await this.backend.devFlags();
+      return await this.backend.roleFlags();
     } catch {
       return new Map();
     }
+  }
+
+  /** Map<playerKey, true> — только разработчики (совместимость). */
+  async devFlags() {
+    const map = new Map();
+    const roles = await this.roleFlags();
+    for (const [key, info] of roles) {
+      if (info?.role === ROLE_DEVELOPER) map.set(key, true);
+    }
+    return map;
   }
 
   /* ------------------------------------------------------------------ */
@@ -638,8 +743,10 @@ export class Leaderboard {
   /**
    * Возвращает { ok, reason, scores }.
    * При любой ошибке отдаёт локальный список, чтобы экран не пустовал.
+   * `raw` нужен редактору разработчика: он показывает исходные строки,
+   * а не уже применённые правки.
    */
-  async top(limit = 20, field = "score") {
+  async top(limit = 20, field = "score", { raw = false } = {}) {
     const key = safeField(field);
     const local = this.readLocal(key).slice(0, limit);
     if (!this.backend) return { ok: false, reason: "off", scores: local };
@@ -648,8 +755,18 @@ export class Leaderboard {
       // Берём с запасом: в старых базах у одного игрока могло быть
       // несколько строк — после склейки по позывному их станет меньше.
       const rows = await this.backend.top(Math.min(limit * 3, 200), key);
-      const scores = dedupeByPlayer(rows, key).slice(0, limit);
-      return { ok: true, scores };
+      let scores = dedupeByPlayer(rows, key);
+
+      if (!raw) {
+        const overrides = await this.content("leaderboard");
+        if (overrides.ok && overrides.value) {
+          scores = applyLeaderboardOverrides(scores, overrides.value);
+          // правка могла изменить сортируемое поле — пересобираем порядок
+          scores.sort(compareBy(key));
+        }
+      }
+
+      return { ok: true, scores: scores.slice(0, limit) };
     } catch (error) {
       const offline = typeof navigator !== "undefined" && navigator.onLine === false;
       return {

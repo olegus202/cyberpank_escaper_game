@@ -46,6 +46,7 @@ export const SKIN_BASE_HEX = {
  *   policeShift    — смещение порога кибер-полиции в очках
  *   shieldGapScale — множитель интервала между щитами (меньше = чаще)
  *   hazardShift    — смещение порогов огневых полигонов и патрулей робокопов
+ *   sewerStartShift — смещение начала канализации в очках
  *   sewerShift     — смещение длины канализации в очках
  */
 const BASE_SKINS = [
