@@ -2173,7 +2173,11 @@ export class App {
       span.className = "records-cell";
       span.dataset.column = key;
       if (key === field) span.classList.add("active");
-      span.textContent = unit ? `${formatNumber(value)} ${unit}` : formatNumber(value);
+      const text = unit ? `${formatNumber(value)} ${unit}` : formatNumber(value);
+      span.textContent = text;
+      // длинное число не обрезаем многоточием — колонка чуть «съедает» кегль
+      if (text.length >= 10) span.classList.add("len-l");
+      else if (text.length >= 8) span.classList.add("len-m");
       return span;
     };
 

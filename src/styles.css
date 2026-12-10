@@ -1025,8 +1025,13 @@ input[type="range"]::-moz-range-thumb {
 .records-cell {
   text-align: right; font-size: 12.5px; letter-spacing: 0.04em;
   color: rgba(200, 216, 240, 0.85); font-variant-numeric: tabular-nums;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  overflow: hidden; white-space: nowrap;
 }
+/* длинные числа не обрезаются «…» — колонка уменьшает кегль */
+.records-cell.len-m { font-size: 10.5px; letter-spacing: 0; }
+.records-cell.len-l { font-size: 9px; letter-spacing: 0; }
+.records-cell.active.len-m { font-size: 12px; letter-spacing: 0; }
+.records-cell.active.len-l { font-size: 10px; letter-spacing: 0; }
 .records-cell.active {
   font-family: var(--font-display); font-weight: 700; font-size: 14px;
   color: var(--cyan); text-shadow: 0 0 14px rgba(77, 243, 255, 0.4);
@@ -1641,6 +1646,10 @@ input[type="range"]::-moz-range-thumb {
   .records-player b { font-size: 13px; }
   .records-cell { font-size: 11.5px; }
   .records-cell.active { font-size: 12.5px; }
+  .records-cell.len-m { font-size: 10px; }
+  .records-cell.len-l { font-size: 8.5px; }
+  .records-cell.active.len-m { font-size: 11px; }
+  .records-cell.active.len-l { font-size: 9.5px; }
   .records-status { font-size: 7px; letter-spacing: 0.16em; }
   .records-sort { gap: 6px; }
   .dev-toggle { width: 28px; height: 28px; font-size: 15px; }

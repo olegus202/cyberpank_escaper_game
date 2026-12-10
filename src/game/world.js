@@ -1186,8 +1186,7 @@ export class World {
     }
     if (this.targetsEnabled && this.distance >= this.nextTargetZone) {
       this.spawnTargetZone(z);
-      // между огневыми полигонами втрое больше дистанции, чем раньше
-      this.nextTargetZone = this.distance + rand(750, 1140) * (this.targetGapScale || 1);
+      this.nextTargetZone = this.distance + rand(250, 380) * (this.targetGapScale || 1);
       if (this.robocopsEnabled && this.nextRobocopZone <= this.distance) {
         this.nextRobocopZone = this.distance + rand(90, 150);
       }
@@ -1340,8 +1339,7 @@ export class World {
   spawnTargetZone(z) {
     const zz = z + rand(-1, 1);
     const rows = 5;
-    // мишени внутри полигона стоят втрое дальше друг от друга
-    const step = 34.5;
+    const step = 11.5;
     let free = randInt(0, 2);
     const freeStart = free;
 
