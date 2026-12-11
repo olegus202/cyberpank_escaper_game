@@ -34,15 +34,22 @@ import {
   DEFAULT_ITEM_BG,
   DEFAULT_ITEM_COLOR,
   SKIN_FX_DEFS,
+  SKIN_FX_GROUPS,
   SKIN_PALETTE_KEYS,
   SKIN_PALETTE_LABELS,
   defaultSkinDraft,
+  formatFxValue,
+  generateApplicationId,
+  hexToInt,
   intToHex,
+  isNeutralFx,
+  normalizeApplications,
   normalizeChangelog,
   normalizeCustomSkin,
   normalizeCustomSkins,
 } from "./core/content.js";
 import {
+  SKIN_BASE_HEX,
   SKINS,
   applySkin,
   findSkin,
@@ -144,6 +151,12 @@ export class App {
     this.pendingSkinDeleteTimer = 0;
     // кастомные скины ещё не сверены с облаком: неизвестный id не сбрасываем
     this.skinsResolved = false;
+    // заявки в команду: их читает и обрабатывает только olegus202
+    this.applications = [];
+    this.applicationsSaving = false;
+    this.requestsOpen = false;
+    this.requestsHideTimer = 0;
+    this.roleHelpOpen = false;
 
     this.cacheDom();
     this.bindUI();
@@ -304,6 +317,23 @@ export class App {
       leaderboardEditor: document.getElementById("leaderboard-editor"),
       leList: document.getElementById("le-list"),
       leStatus: document.getElementById("le-status"),
+      leSearch: document.getElementById("le-search"),
+      ceSearch: document.getElementById("ce-search"),
+      seSearch: document.getElementById("se-search"),
+      recordsLegendToggle: document.getElementById("records-legend-toggle"),
+      recordsLegendBody: document.getElementById("records-legend-body"),
+      applyOpen: document.getElementById("apply-open"),
+      applyModal: document.getElementById("apply-modal"),
+      applyRole: document.getElementById("apply-role"),
+      applyText: document.getElementById("apply-text"),
+      applyError: document.getElementById("apply-error"),
+      applySend: document.getElementById("apply-send"),
+      requestsOpen: document.getElementById("requests-open"),
+      requestsCount: document.getElementById("requests-count"),
+      requestsModal: document.getElementById("requests-modal"),
+      rqList: document.getElementById("rq-list"),
+      rqStatus: document.getElementById("rq-status"),
+      adminRequestsBtn: document.getElementById("admin-requests-btn"),
     };
 
     // hit flash element
@@ -452,12 +482,19 @@ export class App {
       this.game.setAdminSpeedScale(value);
     });
 
+    // --- поиск по вкладкам редакторов ---
+    this.dom.ceSearch?.addEventListener("input", () => this.filterChangelogEditor());
+    this.dom.seSearch?.addEventListener("input", () => this.renderSkinEditorList());
+    this.dom.leSearch?.addEventListener("input", () => this.filterLeaderboardEditor());
+
     // --- редакторы/панели: клик по фону и Esc закрывают окно ---
     [
       [this.dom.changelogEditor, () => this.closeChangelogEditor()],
       [this.dom.skinEditor, () => this.closeSkinEditor()],
       [this.dom.adminPanel, () => this.closeAdminPanel()],
       [this.dom.leaderboardEditor, () => this.closeLeaderboardEditor()],
+      [this.dom.applyModal, () => this.closeApplyModal()],
+      [this.dom.requestsModal, () => this.closeRequestsModal()],
     ].forEach(([modal, close]) => {
       if (!modal) return;
       modal.addEventListener("click", (event) => {
@@ -582,6 +619,39 @@ export class App {
         break;
       case "se-close":
         this.closeSkinEditor();
+        break;
+      case "se-reset-fx":
+        this.resetSkinFx();
+        break;
+      case "se-reset-palette":
+        this.resetSkinPalette();
+        break;
+      case "toggle-role-help":
+        this.toggleRoleHelp();
+        break;
+      case "open-apply":
+        this.openApplyModal();
+        break;
+      case "apply-send":
+        this.submitApplication();
+        break;
+      case "apply-cancel":
+        this.closeApplyModal();
+        break;
+      case "open-requests":
+        this.openRequestsModal();
+        break;
+      case "rq-refresh":
+        this.loadApplications();
+        break;
+      case "rq-accept":
+        if (button?.dataset.id) this.acceptApplication(button.dataset.id);
+        break;
+      case "rq-decline":
+        if (button?.dataset.id) this.declineApplication(button.dataset.id);
+        break;
+      case "rq-close":
+        this.closeRequestsModal();
         break;
       case "change-password":
         this.requestPasswordChange();
@@ -878,6 +948,7 @@ export class App {
       this.updateBestUI();
       this.syncProfileUI();
       this.audio.setDucked(false);
+      if (this.isOlegus202()) this.refreshApplications();
     });
   }
 
@@ -1148,6 +1219,7 @@ export class App {
       button.hidden = !panelAllowed;
     });
     if (!panelAllowed && this.adminPanelOpen) this.closeAdminPanel();
+    this.refreshApplicationButtons();
     this.refreshAdminPanel();
   }
 
@@ -1202,6 +1274,7 @@ export class App {
     this.dom.ceVersionValue.value = this.changelogDraft.version.value;
     this.dom.ceVersionBg.value = this.changelogDraft.version.bg;
     this.dom.ceVersionColor.value = this.changelogDraft.version.color;
+    if (this.dom.ceSearch) this.dom.ceSearch.value = "";
     this.renderChangelogEditorItems();
     this.setEditorError(this.dom.ceError, "");
     this.dom.ceSave.disabled = false;
@@ -1228,6 +1301,7 @@ export class App {
       const box = document.createElement("div");
       box.className = "editor-item";
       box.dataset.index = String(index);
+      box.dataset.search = `${item.title} ${item.text}`.toLowerCase();
 
       const head = document.createElement("div");
       head.className = "editor-item-head";
@@ -1272,6 +1346,17 @@ export class App {
         colors
       );
       host.append(box);
+    });
+    this.filterChangelogEditor();
+  }
+
+  /** Поиск по вкладке «Плитки новостей»: прячем несовпадения, не теряя их. */
+  filterChangelogEditor() {
+    const host = this.dom.ceItems;
+    if (!host) return;
+    const query = (this.dom.ceSearch?.value || "").trim().toLowerCase();
+    host.querySelectorAll(".editor-item").forEach((box) => {
+      box.hidden = Boolean(query) && !String(box.dataset.search || "").includes(query);
     });
   }
 
@@ -1618,6 +1703,7 @@ export class App {
     }
     this.skinEditingId = "";
     this.skinDraft = defaultSkinDraft();
+    if (this.dom.seSearch) this.dom.seSearch.value = "";
     this.renderSkinEditor();
     this.setEditorError(this.dom.seError, "");
 
@@ -1643,11 +1729,19 @@ export class App {
     const host = this.dom.seList;
     if (!host) return;
     host.textContent = "";
-    const skins = getCustomSkins();
+    const query = (this.dom.seSearch?.value || "").trim().toLowerCase();
+    const skins = getCustomSkins().filter(
+      (skin) =>
+        !query ||
+        skin.name.toLowerCase().includes(query) ||
+        skin.id.toLowerCase().includes(query)
+    );
     if (!skins.length) {
       const empty = document.createElement("div");
       empty.className = "editor-skins-empty";
-      empty.textContent = "Пока нет кастомных скинов.";
+      empty.textContent = query
+        ? "Ничего не найдено — измените запрос."
+        : "Пока нет кастомных скинов.";
       host.append(empty);
       return;
     }
@@ -1788,29 +1882,90 @@ export class App {
         )
       );
     }
-    form.append(paletteTitle, paletteGrid);
+    const paletteNote = document.createElement("p");
+    paletteNote.className = "editor-note";
+    paletteNote.textContent =
+      "Куртка и её тень — корпус; кожа и волосы — голова и руки; металл — вставки; " +
+      "неон 1–3 — акцентные полосы; визор — очки; подошва — ступни.";
+    const paletteReset = document.createElement("div");
+    paletteReset.className = "editor-inline-actions";
+    const paletteResetBtn = document.createElement("button");
+    paletteResetBtn.type = "button";
+    paletteResetBtn.className = "btn btn-ghost btn-xs";
+    paletteResetBtn.dataset.action = "se-reset-palette";
+    paletteResetBtn.textContent = "Вернуть классические цвета";
+    paletteReset.append(paletteResetBtn);
+    form.append(paletteTitle, paletteGrid, paletteNote, paletteReset);
 
     const fxTitle = document.createElement("div");
     fxTitle.className = "editor-section-title";
-    fxTitle.textContent = "Способности";
-    const fxGrid = document.createElement("div");
-    fxGrid.className = "editor-grid";
-    for (const def of SKIN_FX_DEFS) {
-      fxGrid.append(
-        this.editorField(
-          def.label,
-          this.editorInput({
-            type: "number",
-            min: String(def.min),
-            max: String(def.max),
-            step: String(def.step),
-            "data-se": `fx.${def.key}`,
-            value: draft.fx?.[def.key] ?? def.def,
-          })
-        )
-      );
+    fxTitle.textContent = "Способности и правила забега";
+    const fxNote = document.createElement("p");
+    fxNote.className = "editor-note";
+    fxNote.textContent =
+      "Нейтральное значение (×1, 0 очк., 0%) повторяет классический скин. " +
+      "Ползунок показывает, что именно изменится в забеге.";
+    form.append(fxTitle, fxNote);
+
+    const fxGroupsWrap = document.createElement("div");
+    fxGroupsWrap.className = "editor-fx-groups";
+    for (const group of SKIN_FX_GROUPS) {
+      const defs = SKIN_FX_DEFS.filter((def) => def.group === group.id);
+      if (!defs.length) continue;
+      const groupBox = document.createElement("div");
+      groupBox.className = "editor-fx-group";
+      const groupTitle = document.createElement("div");
+      groupTitle.className = "editor-fx-group-title";
+      groupTitle.textContent = group.label;
+      groupBox.append(groupTitle);
+
+      for (const def of defs) {
+        const current = Number(draft.fx?.[def.key] ?? def.def);
+        const row = document.createElement("label");
+        row.className = "editor-fx-row";
+
+        const head = document.createElement("span");
+        head.className = "editor-fx-head";
+        const name = document.createElement("b");
+        name.textContent = def.label;
+        const output = document.createElement("output");
+        output.dataset.fxOutput = def.key;
+        output.textContent = formatFxValue(def, current);
+        output.classList.toggle("neutral", isNeutralFx(def, current));
+        head.append(name, output);
+
+        const slider = this.editorInput({
+          type: "range",
+          min: String(def.min),
+          max: String(def.max),
+          step: String(def.step),
+          "data-se": `fx.${def.key}`,
+          value: current,
+        });
+        slider.addEventListener("input", () => {
+          const value = Number(slider.value);
+          output.textContent = formatFxValue(def, value);
+          output.classList.toggle("neutral", isNeutralFx(def, value));
+        });
+
+        const hint = document.createElement("small");
+        hint.className = "editor-fx-hint";
+        hint.textContent = def.hint;
+
+        row.append(head, slider, hint);
+        groupBox.append(row);
+      }
+      fxGroupsWrap.append(groupBox);
     }
-    form.append(fxTitle, fxGrid);
+    const fxReset = document.createElement("div");
+    fxReset.className = "editor-inline-actions";
+    const fxResetBtn = document.createElement("button");
+    fxResetBtn.type = "button";
+    fxResetBtn.className = "btn btn-ghost btn-xs";
+    fxResetBtn.dataset.action = "se-reset-fx";
+    fxResetBtn.textContent = "Сбросить способности к классике";
+    fxReset.append(fxResetBtn);
+    form.append(fxGroupsWrap, fxReset);
 
     const codeTitle = document.createElement("div");
     codeTitle.className = "editor-section-title";
@@ -1858,6 +2013,28 @@ export class App {
       dot.style.background = input.value;
       dot.style.boxShadow = `0 0 10px ${input.value}`;
     });
+  }
+
+  /** Вернуть все способности к нейтральным значениям классики. */
+  resetSkinFx() {
+    if (!this.skinDraft) return;
+    this.readSkinEditor();
+    this.skinDraft.fx = Object.fromEntries(
+      SKIN_FX_DEFS.map((def) => [def.key, def.def])
+    );
+    this.renderSkinEditorForm();
+    this.setEditorError(this.dom.seError, "");
+  }
+
+  /** Вернуть палитру к базовым цветам, не трогая название и цену. */
+  resetSkinPalette() {
+    if (!this.skinDraft) return;
+    this.readSkinEditor();
+    this.skinDraft.palette = Object.fromEntries(
+      SKIN_PALETTE_KEYS.map((key) => [key, hexToInt(SKIN_BASE_HEX[key])])
+    );
+    this.renderSkinEditorForm();
+    this.setEditorError(this.dom.seError, "");
   }
 
   readSkinEditor() {
@@ -2440,6 +2617,8 @@ export class App {
     this.adminPanelOn = false;
     this.adminSkinId = "";
     this.runNonScoring = false;
+    this.applications = [];
+    if (this.requestsOpen) this.closeRequestsModal();
     this.applySkins();
     this.refreshDevTools();
   }
@@ -2471,6 +2650,7 @@ export class App {
     if (this.isOlegus202()) {
       this.roleStatus = ROLE_DEVELOPER;
       this.refreshDevTools();
+      this.refreshApplications();
       return;
     }
     const res = await this.leaderboard.account(getName());
@@ -2846,6 +3026,7 @@ export class App {
     this.adminSkinId = "";
     this.applySkins();
     this.refreshDevTools();
+    if (this.isOlegus202()) this.refreshApplications();
     if (this.state === "records") this.loadRecords();
     if (this.state === "changelog") this.renderChangelog();
     if (this.state === "shop") this.renderShop();
@@ -2964,6 +3145,7 @@ export class App {
       this.toast("Нужен статус админа или разработчика");
       return;
     }
+    if (this.isOlegus202()) this.refreshApplications();
     this.adminPanelOpen = true;
     const modal = this.dom.adminPanel;
     if (!modal) return;
@@ -3078,6 +3260,9 @@ export class App {
       if (this.dom.adminSpeedOut) this.dom.adminSpeedOut.textContent = `×${value.toFixed(1)}`;
     }
     if (this.dom.adminDevSection) this.dom.adminDevSection.hidden = !dev;
+    if (this.dom.adminRequestsBtn) {
+      this.dom.adminRequestsBtn.hidden = !this.isOlegus202();
+    }
     if (this.dom.adminRunCounts) this.dom.adminRunCounts.checked = this.devRunCounts;
   }
 
@@ -3126,6 +3311,7 @@ export class App {
       return;
     }
     this.leaderboardEditorOpen = true;
+    if (this.dom.leSearch) this.dom.leSearch.value = "";
     const modal = this.dom.leaderboardEditor;
     if (modal) {
       if (modal.hidden) {
@@ -3188,6 +3374,7 @@ export class App {
       row.className = "le-row le-row-hidden";
       row.dataset.player = key;
       row.dataset.name = name;
+      row.dataset.search = `${name} ${key}`.toLowerCase();
       const label = document.createElement("b");
       label.textContent = name;
       const note = document.createElement("span");
@@ -3205,6 +3392,7 @@ export class App {
     }
 
     this.dom.leList.append(fragment);
+    this.filterLeaderboardEditor();
     if (this.dom.leStatus) {
       this.dom.leStatus.textContent = topRes.ok
         ? `Строк: ${scores.length} · правок: ${Object.keys(this.leaderboardOverrides).length}`
@@ -3212,11 +3400,22 @@ export class App {
     }
   }
 
+  /** Поиск по вкладке редактора: несовпавшие строки прячем, не удаляя. */
+  filterLeaderboardEditor() {
+    const host = this.dom.leList;
+    if (!host) return;
+    const query = (this.dom.leSearch?.value || "").trim().toLowerCase();
+    host.querySelectorAll(".le-row").forEach((row) => {
+      row.hidden = Boolean(query) && !String(row.dataset.search || "").includes(query);
+    });
+  }
+
   buildLeaderboardEditorRow(key, entry, patch) {
     const row = document.createElement("div");
     row.className = "le-row";
     row.dataset.player = key;
     row.dataset.name = entry.name;
+    row.dataset.search = `${entry.name || ""} ${key}`.toLowerCase();
 
     const head = document.createElement("div");
     head.className = "le-head";
@@ -3347,6 +3546,301 @@ export class App {
     const player = button?.dataset?.player;
     if (!player) return;
     this.saveLeaderboardPatch(player, null);
+  }
+
+  /** Раскрывает/сворачивает закреплённую подсказку о значках ролей. */
+  toggleRoleHelp() {
+    const body = this.dom.recordsLegendBody;
+    const toggle = this.dom.recordsLegendToggle;
+    if (!body || !toggle) return;
+    const open = body.hidden;
+    body.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    this.syncScreenScroll();
+  }
+
+  /* ================================================================ */
+  /*  Заявки в команду                                                 */
+  /* ================================================================ */
+
+  canSendApplication() {
+    return (
+      this.leaderboard.enabled &&
+      this.isAccountUnlocked() &&
+      !this.isDeveloper() &&
+      !this.isAdmin()
+    );
+  }
+
+  /** Кнопки «Заявка» и «Входящие» зависят от статуса и наличия заявок. */
+  refreshApplicationButtons() {
+    if (this.dom.applyOpen) {
+      this.dom.applyOpen.hidden = !this.canSendApplication();
+    }
+    const owner = this.isOlegus202();
+    if (this.dom.requestsOpen) this.dom.requestsOpen.hidden = !owner;
+    if (this.dom.requestsCount) {
+      this.dom.requestsCount.textContent = String(this.applications.length);
+    }
+    if (this.dom.adminRequestsBtn) this.dom.adminRequestsBtn.hidden = !owner;
+  }
+
+  /** Тихо обновляет счётчик входящих; панель заявок не трогает. */
+  async refreshApplications() {
+    if (!this.isOlegus202()) {
+      this.applications = [];
+      this.refreshApplicationButtons();
+      return;
+    }
+    const res = await this.leaderboard.content("requests");
+    if (!this.isOlegus202()) return;
+    if (res.ok) this.applications = normalizeApplications(res.value);
+    this.refreshApplicationButtons();
+    if (this.requestsOpen) this.renderApplications();
+  }
+
+  openApplyModal() {
+    if (!this.canSendApplication()) {
+      if (!this.leaderboard.enabled) {
+        this.toast("Облако не подключено — заявку не отправить");
+      } else if (!this.isAccountUnlocked()) {
+        this.toast("Войдите в аккаунт, чтобы отправить заявку");
+      } else {
+        this.toast("У вас уже есть статус");
+      }
+      return;
+    }
+    if (this.dom.applyRole) this.dom.applyRole.value = ROLE_ADMIN;
+    if (this.dom.applyText) this.dom.applyText.value = "";
+    this.setEditorError(this.dom.applyError, "");
+    if (this.dom.applySend) this.dom.applySend.disabled = false;
+    const modal = this.dom.applyModal;
+    if (!modal) return;
+    if (modal.hidden) {
+      modal.hidden = false;
+      requestAnimationFrame(() => modal.classList.add("in"));
+    } else {
+      modal.classList.add("in");
+    }
+    window.setTimeout(() => this.dom.applyText?.focus(), 80);
+  }
+
+  closeApplyModal() {
+    const modal = this.dom.applyModal;
+    if (!modal) return;
+    modal.classList.remove("in");
+    window.setTimeout(() => {
+      if (!modal.classList.contains("in")) modal.hidden = true;
+    }, 220);
+  }
+
+  async submitApplication() {
+    if (this.applicationsSaving) return;
+    if (!this.canSendApplication()) {
+      this.toast("Отправить заявку сейчас нельзя");
+      return;
+    }
+    const name = getName();
+    const player = playerKey(name);
+    // длину текста намеренно не ограничиваем
+    const text = String(this.dom.applyText?.value || "").trim();
+    if (!text) {
+      this.setEditorError(
+        this.dom.applyError,
+        "Напишите пару слов о себе — пустую заявку не отправить."
+      );
+      return;
+    }
+    const role =
+      this.dom.applyRole?.value === ROLE_DEVELOPER ? ROLE_DEVELOPER : ROLE_ADMIN;
+
+    this.applicationsSaving = true;
+    if (this.dom.applySend) this.dom.applySend.disabled = true;
+    this.setEditorError(this.dom.applyError, "");
+
+    // одна активная заявка на игрока: повторная отправка заменяет старую
+    const current = await this.leaderboard.content("requests");
+    const list = normalizeApplications(current.ok ? current.value : null).filter(
+      (app) => app.player !== player
+    );
+    list.push({
+      id: generateApplicationId(),
+      player,
+      name,
+      role,
+      text,
+      ts: Date.now(),
+    });
+    const res = await this.leaderboard.setContent(
+      "requests",
+      normalizeApplications(list)
+    );
+
+    this.applicationsSaving = false;
+    if (this.dom.applySend) this.dom.applySend.disabled = false;
+    if (!res.ok) {
+      this.setEditorError(
+        this.dom.applyError,
+        `Не удалось отправить: ${res.detail || "нет связи с облаком"}`
+      );
+      return;
+    }
+    this.closeApplyModal();
+    this.toast(`Заявка отправлена olegus202 · ${roleLabel(role)}`);
+  }
+
+  async openRequestsModal() {
+    if (!this.isOlegus202()) {
+      this.toast("Входящие заявки видит только olegus202");
+      return;
+    }
+    const modal = this.dom.requestsModal;
+    if (!modal) return;
+    this.requestsOpen = true;
+    if (this.requestsHideTimer) {
+      window.clearTimeout(this.requestsHideTimer);
+      this.requestsHideTimer = 0;
+    }
+    if (modal.hidden) {
+      modal.hidden = false;
+      requestAnimationFrame(() => modal.classList.add("in"));
+    } else {
+      modal.classList.add("in");
+    }
+    await this.loadApplications();
+  }
+
+  closeRequestsModal() {
+    this.requestsOpen = false;
+    const modal = this.dom.requestsModal;
+    if (!modal) return;
+    modal.classList.remove("in");
+    this.requestsHideTimer = window.setTimeout(() => {
+      if (!this.requestsOpen) modal.hidden = true;
+    }, 220);
+  }
+
+  async loadApplications() {
+    if (!this.isOlegus202() || !this.dom.rqList) return;
+    this.dom.rqList.textContent = "";
+    if (this.dom.rqStatus) this.dom.rqStatus.textContent = "Загрузка…";
+    const res = await this.leaderboard.content("requests");
+    if (!this.requestsOpen) return;
+    if (!res.ok) {
+      this.applications = [];
+      this.refreshApplicationButtons();
+      this.renderApplications();
+      if (this.dom.rqStatus) {
+        this.dom.rqStatus.textContent = `Не удалось загрузить заявки: ${res.detail || "нет связи"}`;
+      }
+      return;
+    }
+    this.applications = normalizeApplications(res.value);
+    this.refreshApplicationButtons();
+    this.renderApplications();
+  }
+
+  renderApplications() {
+    const host = this.dom.rqList;
+    if (!host) return;
+    host.textContent = "";
+    if (!this.applications.length) {
+      const empty = document.createElement("div");
+      empty.className = "rq-empty";
+      empty.textContent = "Заявок пока нет.";
+      host.append(empty);
+    }
+
+    for (const app of this.applications) {
+      const card = document.createElement("article");
+      card.className = "rq-card";
+      card.dataset.id = app.id;
+
+      const head = document.createElement("header");
+      head.className = "rq-head";
+      const badge = document.createElement("span");
+      badge.className = "rq-badge";
+      badge.textContent = roleBadge(app.role);
+      const nick = document.createElement("b");
+      nick.className = "rq-nick";
+      nick.textContent = app.name;
+      const roleTag = document.createElement("span");
+      roleTag.className = "rq-role";
+      roleTag.textContent = roleLabel(app.role);
+      const time = document.createElement("span");
+      time.className = "rq-time";
+      time.textContent = app.ts ? new Date(app.ts).toLocaleString("ru-RU") : "";
+      head.append(badge, nick, roleTag, time);
+
+      const text = document.createElement("p");
+      text.className = "rq-text";
+      text.textContent = app.text || "(без текста)";
+
+      const actions = document.createElement("div");
+      actions.className = "rq-actions";
+      const accept = document.createElement("button");
+      accept.type = "button";
+      accept.className = "btn btn-primary btn-xs";
+      accept.dataset.action = "rq-accept";
+      accept.dataset.id = app.id;
+      accept.textContent = "Принять";
+      const decline = document.createElement("button");
+      decline.type = "button";
+      decline.className = "btn btn-ghost btn-xs";
+      decline.dataset.action = "rq-decline";
+      decline.dataset.id = app.id;
+      decline.textContent = "Отклонить";
+      actions.append(accept, decline);
+
+      card.append(head, text, actions);
+      host.append(card);
+    }
+    if (this.dom.rqStatus) {
+      this.dom.rqStatus.textContent = `Заявок: ${this.applications.length}`;
+    }
+  }
+
+  async acceptApplication(id) {
+    if (!this.isOlegus202() || !id) return;
+    const app = this.applications.find((item) => item.id === id);
+    if (!app) return;
+    if (app.player === "olegus202") {
+      this.toast("Свой статус менять не нужно");
+      return;
+    }
+    const res = await this.leaderboard.setRole(app.player, app.role, "olegus202");
+    if (!res.ok) {
+      this.toast(`Не удалось назначить статус: ${res.detail || "нет связи"}`);
+      return;
+    }
+    this.roleMap.set(app.player, { role: app.role, grantedBy: "olegus202" });
+    await this.removeApplication(id);
+    this.toast(`Принято: ${app.name} — ${roleLabel(app.role)}`);
+    if (this.state === "records") this.loadRecords();
+  }
+
+  async declineApplication(id) {
+    if (!this.isOlegus202() || !id) return;
+    const app = this.applications.find((item) => item.id === id);
+    await this.removeApplication(id);
+    if (app) this.toast(`Заявка ${app.name} отклонена`);
+  }
+
+  async removeApplication(id) {
+    // перечитываем облако, чтобы не потерять заявки, пришедшие параллельно
+    const current = await this.leaderboard.content("requests");
+    const list = normalizeApplications(current.ok ? current.value : null).filter(
+      (app) => app.id !== id
+    );
+    const res = await this.leaderboard.setContent("requests", list);
+    if (!res.ok) {
+      this.toast(`Не удалось обновить заявки: ${res.detail || "нет связи"}`);
+      return false;
+    }
+    this.applications = list;
+    this.refreshApplicationButtons();
+    this.renderApplications();
+    return true;
   }
 
   /* ================================================================ */

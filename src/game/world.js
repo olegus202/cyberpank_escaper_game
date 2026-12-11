@@ -105,6 +105,7 @@ export class World {
     this.sewerMode = false;
     this.shieldGapScale = 1;
     this.targetGapScale = 1;
+    this.magnetRangeScale = 1;
     // the hatch opening in the ceiling is cut by the shader, so it needs a
     // flag: a permanent hole looks like damage even while nobody is leaving
     this.exitHoleOpen = false;
@@ -773,6 +774,19 @@ export class World {
   }
 
   /**
+   * Висячие трубы-«низкие» бывают только в коллекторе: после подъёма они
+   * не должны висеть над улицей и ломать привычные препятствия. Убираем
+   * их вместе с хитбоксами, как только тоннель закончился.
+   */
+  dropSewerHangingObstacles() {
+    for (let i = this.obstacles.length - 1; i >= 0; i--) {
+      if (this.obstacles[i].type !== "lowpipe") continue;
+      this.group.remove(this.obstacles[i].group);
+      this.obstacles.splice(i, 1);
+    }
+  }
+
+  /**
    * Затопленную канаву нельзя показать на улице: там пол не прорезан
    * шейдером. Превращаем её в обычный барьер с тем же положением —
    * прыжок был нужен и раньше, так что ничего внезапного не появляется.
@@ -827,6 +841,7 @@ export class World {
     this.setSewerMode(false);
     this.exitHoleOpen = false;
     this.targetGapScale = 1;
+    this.magnetRangeScale = 1;
     this.barrierHistory = [[], [], []];
     // если прошлый забег оборвался на подъёме, проём остаётся открытым в
     // уже скомпилированном шейдере — закрываем его сразу
@@ -882,6 +897,9 @@ export class World {
       this.sewerCeiling.material.needsUpdate = true;
       this.setExitHole(false);
     } else {
+      // висячие «низкие» трубы — чисто тоннельная декорация: на улице
+      // они превращаются в невидимые потолочные хитбоксы, поэтому убираем
+      this.dropSewerHangingObstacles();
       this.convertDitchesToStreet();
       this.setExitHole(false);
     }
@@ -1029,7 +1047,12 @@ export class World {
       c.group.position.z = c.z;
 
       // magnet: pull nearby coins toward the runner across lanes
-      if (this.magnetActive && player && c.z > -28 && c.z < 2) {
+      if (
+        this.magnetActive &&
+        player &&
+        c.z > -28 * (this.magnetRangeScale || 1) &&
+        c.z < 2
+      ) {
         const pull = Math.min(1, dt * 9);
         c.x += (player.x - c.x) * pull;
         c.group.position.x = c.x;
@@ -2200,10 +2223,11 @@ export class World {
 
   collectCoins(player, magnet = false, double = false) {
     const height = player.sliding > 0 ? PLAYER.slideHeight : PLAYER.standHeight;
+    const range = this.magnetRangeScale || 1;
     const pyMin = player.y - (magnet ? 1.2 : 0.35);
     const pyMax = player.y + height + (magnet ? 1.2 : 0.3);
-    const zReach = magnet ? 1.8 : 0.85;
-    const xReach = magnet ? 3.4 : 0.75;
+    const zReach = magnet ? 1.8 * range : 0.85;
+    const xReach = magnet ? 3.4 * range : 0.75;
 
     for (const c of this.coins) {
       if (c.collected) continue;

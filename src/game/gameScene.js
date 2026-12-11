@@ -48,6 +48,9 @@ export class GameScene {
     this.doubleCoins = 0;
     this.magnetDuration = MAGNET_DURATION;
     this.doubleDuration = DOUBLE_DURATION;
+    this.speedScale = 1;
+    this.jumpScale = 1;
+    this.slideScale = 1;
     this.shield = false;
     this.shieldGrace = 0;
     this.sewerStarted = false;
@@ -338,7 +341,12 @@ export class GameScene {
     this.world.shieldGapScale = fx.shieldGapScale || 1;
     // мишени ставятся реже, а часть выстрелов проходит сквозь призрак
     this.world.targetGapScale = fx.targetGapScale || 1;
+    this.world.magnetRangeScale = fx.magnetRangeScale || 1;
     this.dodgeChance = fx.targetDodge || 0;
+    // дополнительные настройки движения из редактора скинов
+    this.speedScale = fx.speedScale || 1;
+    this.jumpScale = fx.jumpScale || 1;
+    this.slideScale = fx.slideScale || 1;
 
     // «специальный кусок кода» кастомного скина: компилируем один раз за
     // забег и вызываем каждый кадр. Код пишет только разработчик, поэтому
@@ -505,7 +513,9 @@ export class GameScene {
 
     if (name === "jump") {
       if (p.grounded) {
-        const power = this.boost > 0 ? PLAYER.jumpVelocity * 2 : PLAYER.jumpVelocity;
+        const power =
+          (this.boost > 0 ? PLAYER.jumpVelocity * 2 : PLAYER.jumpVelocity) *
+          (this.jumpScale || 1);
         p.vy = power;
         p.grounded = false;
         p.sliding = 0;
@@ -516,7 +526,7 @@ export class GameScene {
 
     if (name === "slide") {
       if (p.grounded) {
-        p.sliding = PLAYER.slideTime;
+        p.sliding = PLAYER.slideTime * (this.slideScale || 1);
         this.app.audio.sfx("slide");
       } else {
         // fast dive
@@ -640,7 +650,9 @@ export class GameScene {
 
     if (this.phase === "running") {
       this.elapsed += dt;
-      const baseSpeed = Math.min(MAX_SPEED, START_SPEED + this.elapsed * 0.58);
+      const baseSpeed =
+        Math.min(MAX_SPEED, START_SPEED + this.elapsed * 0.58) *
+        (this.speedScale || 1);
       this.speed = Math.min(
         MAX_SPEED * 2,
         baseSpeed * (this.adminSpeedScale || 1)

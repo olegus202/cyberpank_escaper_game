@@ -43,8 +43,26 @@
             <button class="btn" data-action="changelog" type="button">
               <span class="btn-index">05</span><span>Обновления</span>
             </button>
+            <button
+              class="btn btn-apply"
+              id="apply-open"
+              data-action="open-apply"
+              type="button"
+              hidden
+            >
+              <span class="btn-index">06</span><span>📨 Заявка в команду</span>
+            </button>
             <button class="btn btn-admin" data-action="open-admin" type="button" hidden>
-              <span class="btn-index">06</span><span>🕹️ Админ-панель</span>
+              <span class="btn-index">07</span><span>🕹️ Админ-панель</span>
+            </button>
+            <button
+              class="btn btn-dev"
+              id="requests-open"
+              data-action="open-requests"
+              type="button"
+              hidden
+            >
+              <span class="btn-index">08</span><span>📨 Заявки <b id="requests-count">0</b></span>
             </button>
             <div class="best">
               <span class="best-label">Личный рекорд</span>
@@ -211,6 +229,50 @@
         </div>
 
         <div class="records-status" id="records-status">СИНХРОНИЗАЦИЯ…</div>
+
+        <div class="records-legend" id="records-legend">
+          <button
+            class="records-legend-toggle"
+            id="records-legend-toggle"
+            type="button"
+            data-action="toggle-role-help"
+            aria-expanded="false"
+            aria-controls="records-legend-body"
+          >
+            <span class="records-legend-icons" aria-hidden="true">🕹️ 🛠️</span>
+            <span class="records-legend-text">Что значат значки админов и разработчиков</span>
+            <span class="records-legend-tap">нажми</span>
+            <span class="records-legend-caret" aria-hidden="true">▾</span>
+          </button>
+          <div class="records-legend-body" id="records-legend-body" hidden>
+            <article class="records-legend-card">
+              <header>
+                <span class="dev-badge role-admin">🕹️</span>
+                <b>Админ</b>
+              </header>
+              <ul>
+                <li>Включает админ-панель в меню и на паузе.</li>
+                <li>На паузе: скорость, буст, щит, магнит, ×2 монеты, тряска и сброс.</li>
+                <li>Может примерить недоступный скин без покупки — профиль не меняется.</li>
+                <li>Забег с включённой панелью не попадает в лидерборды и не даёт монеты.</li>
+                <li>Не меняет глобальные лидерборды и контент.</li>
+              </ul>
+            </article>
+            <article class="records-legend-card">
+              <header>
+                <span class="dev-badge role-developer">🛠️</span>
+                <b>Разработчик</b>
+              </header>
+              <ul>
+                <li>Всё, что умеет админ; панель включена всегда.</li>
+                <li>Редактирует глобальные лидерборды: правки видны всем.</li>
+                <li>Ведёт лист обновлений и кастомные скины.</li>
+                <li>Назначает админов; разработчиков выдаёт только olegus202.</li>
+                <li>Сам решает, идёт ли забег в зачёт (по умолчанию идёт).</li>
+              </ul>
+            </article>
+          </div>
+        </div>
 
         <div class="records-table">
           <div class="records-head" aria-hidden="true">
@@ -571,6 +633,10 @@
 
           <div class="editor-section">
             <div class="editor-section-title">Плитки новостей</div>
+            <label class="editor-search">
+              <span>Поиск по вкладке</span>
+              <input id="ce-search" type="search" placeholder="Заголовок или текст…" autocomplete="off" />
+            </label>
             <div class="editor-items" id="ce-items"></div>
             <button class="btn btn-ghost btn-xs" data-action="ce-add" type="button">+ Добавить плитку</button>
           </div>
@@ -599,6 +665,10 @@
         <div class="editor-scroll">
           <div class="editor-section">
             <div class="editor-section-title">Кастомные скины</div>
+            <label class="editor-search">
+              <span>Поиск по вкладке</span>
+              <input id="se-search" type="search" placeholder="Название или id скина…" autocomplete="off" />
+            </label>
             <div class="editor-skins" id="se-list"></div>
             <button class="btn btn-ghost btn-xs" data-action="se-new" type="button">+ Новый скин</button>
           </div>
@@ -684,6 +754,7 @@
             </p>
             <div class="admin-actions">
               <button class="btn btn-ghost btn-xs" type="button" data-action="open-leaderboard-editor">Редактор лидербордов</button>
+              <button class="btn btn-ghost btn-xs" id="admin-requests-btn" type="button" data-action="open-requests" hidden>📨 Заявки в команду</button>
             </div>
           </div>
         </div>
@@ -713,6 +784,10 @@
           </p>
           <div class="editor-section">
             <div class="editor-section-title">Строки</div>
+            <label class="editor-search">
+              <span>Поиск по вкладке</span>
+              <input id="le-search" type="search" placeholder="Ник игрока…" autocomplete="off" />
+            </label>
             <div class="le-list" id="le-list"></div>
             <div class="le-status" id="le-status"></div>
           </div>
@@ -721,6 +796,78 @@
         <div class="panel-actions">
           <button class="btn btn-ghost btn-sm" type="button" data-action="le-refresh">Обновить</button>
           <button class="btn btn-primary btn-sm" type="button" data-action="le-close">Закрыть</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= ЗАЯВКА В КОМАНДУ ================= -->
+    <div class="modal" id="apply-modal" hidden>
+      <div class="panel name-panel" role="dialog" aria-modal="true" aria-labelledby="apply-title">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker">RECRUITMENT // REQUEST</span>
+            <h2 id="apply-title">Заявка в команду</h2>
+          </div>
+          <div class="panel-mark">📨</div>
+        </header>
+
+        <p class="panel-text">
+          Заявку увидит только <b>olegus202</b>. В заголовке будет твой позывной —
+          <b data-player-name>—</b>.
+        </p>
+
+        <label class="apply-field">
+          <span>Кем хочешь стать</span>
+          <select id="apply-role">
+            <option value="admin">🕹️ Админ</option>
+            <option value="developer">🛠️ Разработчик</option>
+          </select>
+        </label>
+
+        <label class="apply-field">
+          <span>Сообщение</span>
+          <textarea
+            id="apply-text"
+            rows="8"
+            placeholder="Расскажи, чем можешь помочь проекту. Ограничения на длину текста нет."
+          ></textarea>
+        </label>
+
+        <p class="editor-note">
+          Текст можно писать любой длины. Повторная отправка заменит предыдущую заявку.
+        </p>
+        <div class="name-error" id="apply-error">Не удалось отправить</div>
+
+        <div class="panel-actions">
+          <button class="btn btn-primary" id="apply-send" data-action="apply-send" type="button">Отправить заявку</button>
+          <button class="btn btn-ghost" data-action="apply-cancel" type="button">Отмена</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= ВХОДЯЩИЕ ЗАЯВКИ (olegus202) ================= -->
+    <div class="modal" id="requests-modal" hidden>
+      <div class="panel editor-panel" role="dialog" aria-modal="true" aria-labelledby="rq-title">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker">RECRUITMENT // INBOX</span>
+            <h2 id="rq-title">Заявки в команду</h2>
+          </div>
+          <div class="panel-mark">📨</div>
+        </header>
+
+        <div class="editor-scroll">
+          <p class="editor-note">
+            Заявки хранятся в <code>content/requests</code>. «Принять» сразу выдаёт
+            выбранный ранг, «Отклонить» удаляет заявку без изменений.
+          </p>
+          <div class="rq-list" id="rq-list"></div>
+          <div class="le-status" id="rq-status"></div>
+        </div>
+
+        <div class="panel-actions">
+          <button class="btn btn-ghost btn-sm" type="button" data-action="rq-refresh">Обновить</button>
+          <button class="btn btn-primary btn-sm" type="button" data-action="rq-close">Закрыть</button>
         </div>
       </div>
     </div>

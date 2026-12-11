@@ -1,13 +1,16 @@
 /**
- * Контент, который разработчики правят прямо из игры: лист обновлений и
- * кастомные скины. Объекты хранятся в облаке (узел `content` в Firebase или
- * таблица `content` в Supabase), поэтому правки видны всем игрокам.
+ * Контент, который разработчики правят прямо из игры: лист обновлений,
+ * кастомные скины и заявки в команду. Объекты хранятся в облаке (узел
+ * `content` в Firebase или таблица `content` в Supabase), поэтому правки
+ * видны всем игрокам.
  *
  * Здесь же живёт вся защита от «мусора»: ограничения длины, проверка цветов
- * и чисел. Игра доверяет только нормализованным данным.
+ * и чисел. Игра доверяет только нормализованным данным. Текст заявок —
+ * исключение: длину не режем, чистим только управляющие символы.
  */
 
 import { SKIN_BASE_HEX } from "../graphics/skins.js";
+import { ROLE_ADMIN, ROLE_DEVELOPER } from "./roles.js";
 
 /* ------------------------------------------------------------------ */
 /*  Цвета                                                              */
@@ -210,39 +213,184 @@ export const SKIN_PALETTE_LABELS = {
 /**
  * Способности скина — те же числа, что читает applySkinFx() в забеге.
  * Нейтральные значения не меняют базовые правила игры.
+ *
+ * `group` собирает настройки в понятные блоки редактора, `hint` объясняет
+ * покупателю и разработчику, что именно меняет ползунок, а `format`
+ * подсказывает, как показать значение (множитель, проценты или очки).
  */
+export const SKIN_FX_GROUPS = [
+  { id: "power", label: "Усиления" },
+  { id: "danger", label: "Полиция и ловушки" },
+  { id: "sewer", label: "Канализация" },
+  { id: "move", label: "Движение" },
+];
+
 export const SKIN_FX_DEFS = [
-  { key: "powerScale", label: "Магнит и Монеты ×2", min: 0.25, max: 5, step: 0.05, def: 1 },
-  { key: "boostScale", label: "Буст-прыжок", min: 0.25, max: 5, step: 0.05, def: 1 },
-  { key: "policeShift", label: "Полиция, очки", min: -5000, max: 5000, step: 100, def: 0 },
-  { key: "shieldGapScale", label: "Щиты, интервал", min: 0.25, max: 5, step: 0.05, def: 1 },
   {
-    key: "hazardShift",
-    label: "Полигоны/робокопы, очки",
+    key: "powerScale",
+    label: "Магнит и «Монеты ×2»: длительность",
+    min: 0.25,
+    max: 5,
+    step: 0.05,
+    def: 1,
+    group: "power",
+    format: "scale",
+    hint: "×1 — как в классике; больше — усиление держится дольше.",
+  },
+  {
+    key: "boostScale",
+    label: "Буст-прыжок: длительность",
+    min: 0.25,
+    max: 5,
+    step: 0.05,
+    def: 1,
+    group: "power",
+    format: "scale",
+    hint: "Множитель времени, в течение которого буст даёт двойной прыжок.",
+  },
+  {
+    key: "magnetRangeScale",
+    label: "Магнит: радиус сбора",
+    min: 0.5,
+    max: 3,
+    step: 0.05,
+    def: 1,
+    group: "power",
+    format: "scale",
+    hint: "Насколько далеко магнит притягивает монеты по линиям и вперёд.",
+  },
+  {
+    key: "shieldGapScale",
+    label: "Щиты: интервал появления",
+    min: 0.25,
+    max: 5,
+    step: 0.05,
+    def: 1,
+    group: "power",
+    format: "scale",
+    hint: "Меньше единицы — щиты попадаются чаще, больше — реже.",
+  },
+  {
+    key: "policeShift",
+    label: "Полиция: сдвиг порога",
     min: -5000,
     max: 5000,
     step: 100,
     def: 0,
+    group: "danger",
+    format: "points",
+    hint: "Минус — полиция появляется раньше, плюс — позже (в очках).",
   },
   {
-    key: "sewerStartShift",
-    label: "Канализация, начало",
-    min: -4000,
-    max: 4000,
+    key: "hazardShift",
+    label: "Полигоны и робокопы: сдвиг",
+    min: -5000,
+    max: 5000,
     step: 100,
     def: 0,
+    group: "danger",
+    format: "points",
+    hint: "Сдвигает появление огневых полигонов и патрулей робокопов.",
   },
-  { key: "sewerShift", label: "Канализация, длина", min: -4000, max: 4000, step: 100, def: 0 },
-  { key: "targetGapScale", label: "Мишени, интервал", min: 0.25, max: 10, step: 0.05, def: 1 },
+  {
+    key: "targetGapScale",
+    label: "Мишени: интервал",
+    min: 0.25,
+    max: 10,
+    step: 0.05,
+    def: 1,
+    group: "danger",
+    format: "scale",
+    hint: "Больше единицы — огневые полигоны реже, меньше — чаще.",
+  },
   {
     key: "targetDodge",
-    label: "Уклонение от выстрелов",
+    label: "Шанс промаха выстрелов",
     min: 0,
     max: 1,
     step: 0.05,
     def: 0,
+    group: "danger",
+    format: "percent",
+    hint: "Доля выстрелов мишеней, которые проходят сквозь игрока.",
+  },
+  {
+    key: "sewerStartShift",
+    label: "Канализация: начало",
+    min: -4000,
+    max: 4000,
+    step: 100,
+    def: 0,
+    group: "sewer",
+    format: "points",
+    hint: "Минус — спуск раньше, плюс — позже (в очках).",
+  },
+  {
+    key: "sewerShift",
+    label: "Канализация: длина",
+    min: -4000,
+    max: 4000,
+    step: 100,
+    def: 0,
+    group: "sewer",
+    format: "points",
+    hint: "Минус — коллектор короче, плюс — длиннее.",
+  },
+  {
+    key: "speedScale",
+    label: "Скорость бега",
+    min: 0.5,
+    max: 2,
+    step: 0.05,
+    def: 1,
+    group: "move",
+    format: "scale",
+    hint: "Множитель скорости трассы: быстрее — опаснее, но и динамичнее.",
+  },
+  {
+    key: "jumpScale",
+    label: "Сила прыжка",
+    min: 0.6,
+    max: 2,
+    step: 0.05,
+    def: 1,
+    group: "move",
+    format: "scale",
+    hint: "Высота обычного прыжка; на буст-прыжок влияет так же.",
+  },
+  {
+    key: "slideScale",
+    label: "Длительность скольжения",
+    min: 0.5,
+    max: 2,
+    step: 0.05,
+    def: 1,
+    group: "move",
+    format: "scale",
+    hint: "Как долго игрок остаётся в подкате под висячими препятствиями.",
   },
 ];
+
+/** Признак нейтрального значения: такой скин играет как классический. */
+export function isNeutralFx(def, value) {
+  return Math.abs(Number(value) - def.def) < 1e-9;
+}
+
+/** Человекочитаемое значение ползунка для редактора скинов. */
+export function formatFxValue(def, value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "—";
+  if (def.format === "percent") {
+    return `${Math.round(n * 100)}%`;
+  }
+  if (def.format === "points") {
+    const rounded = Math.round(n);
+    if (rounded === 0) return "0 очк.";
+    return `${rounded > 0 ? "+" : "−"}${Math.abs(rounded)} очк.`;
+  }
+  const fixed = Math.abs(n - Math.round(n)) < 1e-9 ? n.toFixed(1) : n.toFixed(2);
+  return `×${fixed}`;
+}
 
 function num(value, min, max, fallback) {
   const n = Number(value);
@@ -350,4 +498,87 @@ export function normalizeCustomSkins(raw) {
     if (list.length >= MAX_CUSTOM_SKINS) break;
   }
   return list;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Заявки в команду                                                   */
+/* ------------------------------------------------------------------ */
+
+const MAX_APPLICATIONS = 200;
+const MAX_APPLICATION_NAME = 40;
+
+export function generateApplicationId() {
+  return `rq-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function cleanNickname(value) {
+  return String(value ?? "")
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_APPLICATION_NAME);
+}
+
+/**
+ * Заявки на ранг. Текст заявки намеренно не обрезается: игрок пишет
+ * столько, сколько нужно. Ограничение — только на число строк (200),
+ * чтобы облако не разрослось до бесконечности.
+ *
+ * Firebase может вернуть массив как объект с числовыми ключами, поэтому
+ * принимаем и массив, и объект. Заявки без ранга или без ника отбрасываем.
+ */
+export function normalizeApplications(raw) {
+  let source = [];
+  if (Array.isArray(raw)) {
+    source = raw;
+  } else if (raw && typeof raw === "object") {
+    source = Array.isArray(raw.items) ? raw.items : Object.values(raw);
+  }
+
+  const seen = new Set();
+  const list = [];
+  for (const item of source) {
+    if (!item || typeof item !== "object") continue;
+    const role =
+      item.role === ROLE_DEVELOPER
+        ? ROLE_DEVELOPER
+        : item.role === ROLE_ADMIN
+          ? ROLE_ADMIN
+          : "";
+    if (!role) continue;
+    const name = cleanNickname(item.name);
+    if (!name) continue;
+    const player = String(item.player || name)
+      .toLowerCase()
+      .replace(/[.$#[\]/]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!player) continue;
+
+    let id = String(item.id || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, "")
+      .slice(0, 40);
+    if (!id || seen.has(id)) {
+      id = generateApplicationId();
+      while (seen.has(id)) id = generateApplicationId();
+    }
+    seen.add(id);
+
+    list.push({
+      id,
+      player,
+      name,
+      role,
+      // управляющие символы убираем, но переносы строк и длину сохраняем
+      text: String(item.text ?? "")
+        .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+        .trim(),
+      ts: Math.max(0, Math.round(Number(item.ts) || 0)),
+    });
+  }
+
+  // новые заявки сверху; лимит — на количество строк, а не на символы
+  list.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  return list.slice(0, MAX_APPLICATIONS);
 }
