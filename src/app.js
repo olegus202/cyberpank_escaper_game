@@ -201,6 +201,7 @@ export class App {
     this.dom = {
       screens: Array.from(document.querySelectorAll(".screen")),
       menuScreen: document.getElementById("screen-menu"),
+      menuActions: document.querySelector("#screen-menu .menu-actions"),
       hudScore: document.getElementById("hud-score"),
       hudDist: document.getElementById("hud-dist"),
       hudCoins: document.getElementById("hud-coins"),
@@ -3583,6 +3584,24 @@ export class App {
       this.dom.requestsCount.textContent = String(this.applications.length);
     }
     if (this.dom.adminRequestsBtn) this.dom.adminRequestsBtn.hidden = !owner;
+    this.syncMenuIndexes();
+  }
+
+  /**
+   * Номера кнопок меню считаются по фактически видимым кнопкам.
+   * У обычного игрока видна «Заявка» (06), у olegus202 она скрыта —
+   * и админ-панель с заявками должны получить 06 и 07, без дыры.
+   */
+  syncMenuIndexes() {
+    const menu = this.dom.menuActions;
+    if (!menu) return;
+    let index = 0;
+    menu.querySelectorAll(".btn[data-action]").forEach((button) => {
+      if (button.hidden) return;
+      index += 1;
+      const label = button.querySelector(".btn-index");
+      if (label) label.textContent = String(index).padStart(2, "0");
+    });
   }
 
   /** Тихо обновляет счётчик входящих; панель заявок не трогает. */
