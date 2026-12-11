@@ -16,10 +16,11 @@ export function buildSky(scene, { moon = true, stars = 900 } = {}) {
   const grad = ctx.createLinearGradient(0, 0, 0, 512);
   grad.addColorStop(0, "#020207");
   grad.addColorStop(0.42, "#07040f");
-  grad.addColorStop(0.66, "#120822");
-  grad.addColorStop(0.76, "#2a0d3d");
-  grad.addColorStop(0.795, "#4a1250");
-  grad.addColorStop(0.815, "#1b0a2a");
+  grad.addColorStop(0.66, "#0b0a18");
+  // just above the horizon: cold blue-teal dawn, no violet band
+  grad.addColorStop(0.76, "#0a1a2a");
+  grad.addColorStop(0.795, "#144255");
+  grad.addColorStop(0.815, "#0a1a26");
   grad.addColorStop(0.9, "#08040e");
   grad.addColorStop(1, "#04030a");
   ctx.fillStyle = grad;
@@ -33,13 +34,13 @@ export function buildSky(scene, { moon = true, stars = 900 } = {}) {
   backdrop.position.set(0, 120, -330);
   group.add(backdrop);
 
-  // horizon haze
+  // horizon haze — cold teal so no violet smear hangs over the road
   const haze = new THREE.Mesh(
     new THREE.PlaneGeometry(500, 34),
     new THREE.MeshBasicMaterial({
-      color: 0x6b2bff,
+      color: 0x1e7f96,
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.16,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       fog: false,

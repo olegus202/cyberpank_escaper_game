@@ -326,12 +326,12 @@ export class City {
       this.group.add(mesh);
     }
 
-    // distant neon glow band at the horizon
+    // distant neon glow band at the horizon — blue, no violet tint
     const bandMat = new THREE.MeshBasicMaterial({
       map: glowTexture(),
-      color: 0x6b3dff,
+      color: 0x2a6a9a,
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.14,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
