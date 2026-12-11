@@ -940,6 +940,23 @@ export class App {
     this.toast("ТЫ ВЫБРАЛСЯ ИЗ КАНАЛИЗАЦИИ · ПОЛИЦИЯ ВЕРНЁТСЯ");
   }
 
+  onLocationIncoming(kind) {
+    if (kind === "roof") {
+      this.toast("ВПЕРЕДИ ВХОД В ЗДАНИЕ · ВЫХОД НА КРЫШИ");
+    } else {
+      this.toast("ВПЕРЕДИ ЛЮК · СПУСК В КАНАЛИЗАЦИЮ");
+    }
+  }
+
+  onRoofStart() {
+    // в отличие от коллектора погоня продолжается
+    this.toast("ЗАБЕГ ПО КРЫШАМ · ПОЛИЦИЯ ИДЁТ СЛЕДОМ");
+  }
+
+  onRoofEnd() {
+    this.toast("ТЫ ВЕРНУЛСЯ С КРЫШ НА УЛИЦУ");
+  }
+
   toMenu() {
     this.transition(() => {
       this.active = this.menu;
@@ -969,21 +986,30 @@ export class App {
     const panel = this.dom.overPanel;
     panel.classList.toggle("nuke", type === "nuke");
     panel.classList.toggle("police", type === "police");
+    panel.classList.toggle("wrap", type === "wrap");
 
     if (type === "nuke") {
-      this.dom.overKicker.textContent = "PROTOCOL-7 // ENDING 02 OF 02";
+      this.dom.overKicker.textContent = "PROTOCOL-7 // ENDING 02 OF 03";
       this.dom.overTitle.textContent = "ЯДЕРНЫЙ УДАР";
       this.dom.overNote.textContent = "Ты нажал кнопку. Сектор стёрт с карты — и ты вместе с ним.";
     } else if (type === "police") {
-      this.dom.overKicker.textContent = "CYBER POLICE // ENDING 01 OF 02";
+      this.dom.overKicker.textContent = "CYBER POLICE // ENDING 01 OF 03";
       this.dom.overTitle.textContent = "ПОЛИЦИЯ СХВАТИЛА";
       this.dom.overNote.textContent = "Патруль настиг тебя после 5000 очков. Погоня окончена.";
     } else if (type === "ditch") {
       this.dom.overKicker.textContent = "SEWER FAILURE // RUN TERMINATED";
       this.dom.overTitle.textContent = "УПАЛ В КАНАЛИЗАЦИЮ";
       this.dom.overNote.textContent = "Ров с водой оказался глубже, чем казалось. Щит от падения не спасает.";
+    } else if (type === "fall") {
+      this.dom.overKicker.textContent = "ROOFTOP FAILURE // RUN TERMINATED";
+      this.dom.overTitle.textContent = "СОРВАЛСЯ С КРЫШИ";
+      this.dom.overNote.textContent = "Между зданиями не было ни площадки, ни дрона. Внизу тебя уже ждал патруль.";
+    } else if (type === "wrap") {
+      this.dom.overKicker.textContent = "LAUNDRY TRAP // ENDING 03 OF 03";
+      this.dom.overTitle.textContent = "ЗАМОТАН В БЕЛЬЁ";
+      this.dom.overNote.textContent = "Ты не успел проскользнуть под верёвкой. Простыни решили, что ты их сохнет уже достаточно.";
     } else {
-      this.dom.overKicker.textContent = "CONNECTION LOST // ENDING 01 OF 02";
+      this.dom.overKicker.textContent = "CONNECTION LOST // ENDING 01 OF 03";
       this.dom.overTitle.textContent = "ТЕБЯ ПОЙМАЛИ";
       this.dom.overNote.textContent = "Ты врезался на скорости. Система забрала тебя.";
     }
@@ -1992,7 +2018,7 @@ export class App {
     note.append(
       apiName,
       document.createTextNode(
-        ": game, app, world, player, runner, skin, fx, dt, time, speed, score, distance, coins, lane, phase, sewer, toast. После трёх ошибок код отключается до конца забега."
+        ": game, app, world, player, runner, skin, fx, dt, time, speed, score, distance, coins, lane, phase, sewer, roof, location, toast. После трёх ошибок код отключается до конца забега."
       )
     );
     form.append(note);

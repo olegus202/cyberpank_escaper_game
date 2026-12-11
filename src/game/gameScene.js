@@ -6,6 +6,7 @@ import { buildSky } from "../graphics/sky.js";
 import { PoliceChase } from "../graphics/police.js";
 import { NukeStrike } from "../graphics/nuke.js";
 import { findSkin, applySkin } from "../graphics/skins.js";
+import { glowSprite } from "../graphics/textures.js";
 import { clamp, damp, rand } from "../core/utils.js";
 
 const START_SPEED = 15;
@@ -17,13 +18,26 @@ export const CHOICE_SCORE = 3000;
 const POLICE_SCORE = 5000;
 const TARGET_SCORE = 6000;
 const ROBOCOP_SCORE = 7000;
+// первое событие, после которого на краю экрана появляется портал
+// (люк или дверь здания); дальше такие переходы идут каждые
+// LOCATION_EVERY очков с учётом модификаторов скина
 const SEWER_ENTRY_SCORE = 10000;
+const LOCATION_EVERY = 10000;
 // коллектор длинный: полиция возвращается через POLICE_RETURN_AFTER уже после
 // подъёма, поэтому её порог сдвигается автоматически вместе с длиной
 const SEWER_LENGTH = 4500;
+const ROOF_LENGTH = 3800;
 const POLICE_RETURN_AFTER = 1000;
 const SEWER_IN_DURATION = 1.8;
 const SEWER_OUT_DURATION = 1.8;
+const ROOF_IN_DURATION = 1.5;
+const ROOF_ON_DURATION = 1.1;
+const ROOF_DOWN_DURATION = 1.4;
+const STREET_IN_DURATION = 1.1;
+const WRAP_DURATION = 1.7;
+// портал едет вместе с миром от линии спавна до точки входа
+const PORTAL_SPAWN_Z = -165;
+const PORTAL_TRIGGER_Z = -6;
 const NUKE_AFTERMATH = 1.55;
 
 export class GameScene {
@@ -53,14 +67,20 @@ export class GameScene {
     this.slideScale = 1;
     this.shield = false;
     this.shieldGrace = 0;
-    this.sewerStarted = false;
-    this.sewerFinished = false;
     this.sewerActive = false;
     this.sewerT = 0;
-    this.sewerStartScore = 0;
-    this.sewerEndScore = 0;
     this.policeReturnPending = false;
     this.policeReturnScore = 0;
+    // доп. локация: sewer или roof. Портал появляется на краю и едет к
+    // игроку, катсцена запускается только когда он дошёл
+    this.portal = null;
+    this.locationKind = null;
+    this.locationActive = false;
+    this.locationExiting = false;
+    this.locationEndScore = 0;
+    this.locationT = 0;
+    this.transitionIndex = 0;
+    this.wrapT = 0;
 
     this.buildLights();
     buildSky(this.scene, { moon: true, stars: 900 });
@@ -101,6 +121,8 @@ export class GameScene {
     this.nuke = new NukeStrike(this.scene);
     this.buildManhole();
     this.buildCeilingHatch();
+    this.buildRoofDoor();
+    this.buildWrapCloth();
 
     this.player = {
       lane: 1,
@@ -243,6 +265,114 @@ export class GameScene {
   }
 
   /* ---------------------------------------------------------------- */
+  /**
+   * Дверь в здание — портал на крыши. Тот же объект играет роль и уличного
+   * входа, и дверного проёма на самой крыше: фасад с неоновой рамкой
+   * одинаково читается с обеих сторон.
+   */
+  buildRoofDoor() {
+    const group = new THREE.Group();
+    group.visible = false;
+    this.buildingDoor = group;
+    this.scene.add(group);
+
+    const metal = new THREE.MeshStandardMaterial({
+      color: 0x171d2b,
+      metalness: 0.82,
+      roughness: 0.4,
+    });
+    const facade = new THREE.Mesh(new THREE.BoxGeometry(4.6, 5.4, 0.9), metal);
+    facade.position.set(0, 2.7, -0.6);
+    group.add(facade);
+
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: 0x021014,
+      emissive: 0x4df3ff,
+      emissiveIntensity: 2.2,
+      toneMapped: false,
+    });
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(4.9, 0.26, 1.05), frameMat);
+    lintel.position.set(0, 3.62, -0.42);
+    group.add(lintel);
+    [-1, 1].forEach((side) => {
+      const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.16, 3.4, 0.16), frameMat);
+      jamb.position.set(side * 1.18, 1.7, -0.02);
+      group.add(jamb);
+    });
+
+    // светящийся проём + створки, которые расходятся при входе
+    const light = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.15, 3.3),
+      new THREE.MeshBasicMaterial({
+        color: 0x4df3ff,
+        transparent: true,
+        opacity: 0.32,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    light.position.set(0, 1.68, 0.06);
+    group.add(light);
+    this.doorLight = light;
+
+    const panelMat = new THREE.MeshStandardMaterial({
+      color: 0x101625,
+      metalness: 0.85,
+      roughness: 0.35,
+    });
+    this.doorPanels = [];
+    [-1, 1].forEach((side) => {
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(1.02, 3.3, 0.08), panelMat);
+      panel.position.set(side * 0.53, 1.68, 0.02);
+      group.add(panel);
+      this.doorPanels.push({ mesh: panel, side, base: side * 0.53 });
+    });
+
+    const glow = glowSprite(0x4df3ff, 3.4, 0.5);
+    glow.position.set(0, 1.8, 0.15);
+    group.add(glow);
+    this.doorGlow = glow;
+
+    group.position.set(0, 0, -6);
+  }
+
+  /** 0 — створки закрыты, 1 — полностью расходятся в стороны. */
+  setDoorOpen(k) {
+    for (const p of this.doorPanels) {
+      p.mesh.position.x = p.base + p.side * k * 0.9;
+    }
+    if (this.doorLight) this.doorLight.material.opacity = 0.3 + k * 0.5;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /** Ткань для концовки 3: бельё наматывается на бегуна кольцами. */
+  buildWrapCloth() {
+    const group = new THREE.Group();
+    group.visible = false;
+    const cols = [0xff2e88, 0x4df3ff, 0xffb02e];
+    const rings = cols.map((color, i) => {
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(0.85, 0.17, 6, 18),
+        new THREE.MeshStandardMaterial({
+          color: 0x160d18,
+          emissive: color,
+          emissiveIntensity: 1.1,
+          roughness: 0.8,
+          toneMapped: false,
+        })
+      );
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = 0.25 + i * 0.55;
+      group.add(ring);
+      return ring;
+    });
+    group.userData.rings = rings;
+    this.wrapCloth = group;
+    this.scene.add(group);
+  }
+
+  /* ---------------------------------------------------------------- */
   reset() {
     this.world.reset();
     this.phase = "running";
@@ -261,12 +391,17 @@ export class GameScene {
     this.shieldGrace = 0;
     this.world.magnetActive = false;
     this.world.doubleCoins = false;
-    this.sewerStarted = false;
-    this.sewerFinished = false;
     this.sewerActive = false;
     this.sewerT = 0;
-    this.sewerStartScore = 0;
-    this.sewerEndScore = 0;
+    this.locationKind = null;
+    this.locationActive = false;
+    this.locationExiting = false;
+    this.locationEndScore = 0;
+    this.locationT = 0;
+    this.portal = null;
+    this.wrapT = 0;
+    // каждый забег начинается заново: счётчик переходов тоже обнуляется
+    this.transitionIndex = 0;
     this.policeReturnPending = false;
     this.policeReturnScore = 0;
     this.choiceShown = false;
@@ -281,6 +416,13 @@ export class GameScene {
     this.manholeLid.rotation.x = -Math.PI / 2;
     this.ceilingHatch.visible = false;
     this.exitLadder.visible = false;
+    // портал на крыши и ткань-«концовку» тоже прячем до следующего раза
+    this.buildingDoor.visible = false;
+    this.wrapCloth.visible = false;
+    this.wrapCloth.userData.rings.forEach((ring, i) => {
+      ring.scale.set(1, 1, 1);
+      ring.position.y = 0.25 + i * 0.55;
+    });
     // если забег закончился под землёй, дождь был выключен — на улице он нужен
     this.rain.setEnabled(this.app.settings.get("quality") === "high");
     this.nuke.reset();
@@ -336,8 +478,17 @@ export class GameScene {
     this.policeAt = POLICE_SCORE + (fx.policeShift || 0);
     this.targetsAt = TARGET_SCORE + (fx.hazardShift || 0);
     this.robocopsAt = ROBOCOP_SCORE + (fx.hazardShift || 0);
-    this.sewerAt = SEWER_ENTRY_SCORE + (fx.sewerStartShift || 0);
+    // доп. локации: первая точка входа, интервал, длины и шанс крыш.
+    // sewerShift исторически менял длину коллектора — теперь он же меняет
+    // длину обеих локаций.
+    this.firstLocationAt = Math.max(3500, SEWER_ENTRY_SCORE + (fx.sewerStartShift || 0));
+    this.locationEvery = Math.max(5000, LOCATION_EVERY + (fx.transitionGapShift || 0));
     this.sewerLength = SEWER_LENGTH + (fx.sewerShift || 0);
+    this.roofLength = ROOF_LENGTH + (fx.sewerShift || 0);
+    this.roofChance = Number.isFinite(fx.roofChance)
+      ? clamp(fx.roofChance, 0, 1)
+      : 0.5;
+    this.nextTransitionAt = this.firstLocationAt;
     this.world.shieldGapScale = fx.shieldGapScale || 1;
     // мишени ставятся реже, а часть выстрелов проходит сквозь призрак
     this.world.targetGapScale = fx.targetGapScale || 1;
@@ -388,6 +539,8 @@ export class GameScene {
       lane: this.player.lane,
       phase: this.phase,
       sewer: Boolean(this.world.sewerMode),
+      roof: Boolean(this.world.roofMode),
+      location: this.locationKind,
       toast: (text) => this.app.toast(String(text ?? "").slice(0, 80)),
     };
     try {
@@ -573,15 +726,39 @@ export class GameScene {
   }
 
   /* ---------------------------------------------------------------- */
+  /**
+   * На пороге очков на дальнем краю появляется портал: люк или дверь
+   * здания. Выбор случайный с учётом шанса скина; следующий порог
+   * откладывается сразу, чтобы портал не спавнился повторно.
+   */
+  spawnLocationPortal() {
+    if (this.portal || this.locationActive || this.phase !== "running") return;
+    const kind = Math.random() < (this.roofChance ?? 0.5) ? "roof" : "sewer";
+    this.transitionIndex += 1;
+    this.nextTransitionAt =
+      this.firstLocationAt + this.transitionIndex * this.locationEvery;
+    this.portal = { kind, z: PORTAL_SPAWN_Z };
+    const obj = kind === "roof" ? this.buildingDoor : this.manhole;
+    const other = kind === "roof" ? this.manhole : this.buildingDoor;
+    other.visible = false;
+    obj.visible = true;
+    obj.position.set(0, 0, this.portal.z);
+    if (kind === "sewer") this.manholeLid.rotation.x = -Math.PI / 2;
+    else this.setDoorOpen(0);
+    this.app.onLocationIncoming(kind);
+  }
+
+  /* ---------------------------------------------------------------- */
   startSewerEntry() {
-    if (this.sewerStarted || this.phase !== "running") return;
-    this.sewerStarted = true;
+    if (this.locationKind || this.phase !== "running") return;
+    this.locationKind = "sewer";
+    this.locationActive = false;
+    this.locationExiting = false;
     this.sewerActive = false;
     this.sewerT = 0;
     this.phase = "sewerIn";
     const stats = this.getStats();
-    this.sewerStartScore = stats.score;
-    this.sewerEndScore = stats.score + (this.sewerLength || SEWER_LENGTH);
+    this.locationEndScore = stats.score + (this.sewerLength || SEWER_LENGTH);
 
     // the pursuit breaks off — the drones lose the runner in the tunnels
     this.policeActive = false;
@@ -590,11 +767,15 @@ export class GameScene {
     this.world.robocopsEnabled = false;
     this.world.nextTargetZone = Infinity;
     this.world.nextRobocopZone = Infinity;
+    // коридор перед люком расчищен: переход не должен стоить жизни
+    this.world.clearAhead(-110, 14);
 
     this.manhole.visible = true;
+    this.manhole.position.set(0, 0, PORTAL_TRIGGER_Z);
     this.manholeLid.rotation.x = -Math.PI / 2;
     this.ceilingHatch.visible = false;
     this.exitLadder.visible = false;
+    this.buildingDoor.visible = false;
     this.rain.setEnabled(false);
     // под землёй буста прыжка нет: он там ни на что не влияет, а его таймер
     // во время катсцены всё равно не тикает — снимаем сразу
@@ -605,10 +786,10 @@ export class GameScene {
 
   /* ---------------------------------------------------------------- */
   startSewerExit() {
-    if (this.sewerFinished || this.phase !== "running") return;
-    this.sewerFinished = true;
+    if (this.phase !== "running") return;
     this.sewerT = 0;
     this.phase = "sewerOut";
+    this.world.clearAhead(-110, 14);
     this.manhole.visible = false;
     this.ceilingHatch.visible = true;
     this.exitLadder.visible = true;
@@ -616,6 +797,69 @@ export class GameScene {
     // this it would just look like a hole in the concrete
     this.world.setExitHole(true);
     this.app.onSewerEnd();
+  }
+
+  /* ---------------------------------------------------------------- */
+  startRoofEntry() {
+    if (this.locationKind || this.phase !== "running") return;
+    this.locationKind = "roof";
+    this.locationActive = false;
+    this.locationExiting = false;
+    this.locationT = 0;
+    this.phase = "roofIn";
+    const stats = this.getStats();
+    this.locationEndScore = stats.score + (this.roofLength || ROOF_LENGTH);
+
+    // в отличие от коллектора погоня продолжается: с крыш никуда не деться
+    this.world.clearAhead(-110, 14);
+    this.manhole.visible = false;
+    this.ceilingHatch.visible = false;
+    this.exitLadder.visible = false;
+    this.buildingDoor.visible = true;
+    this.buildingDoor.position.set(0, 0, PORTAL_TRIGGER_Z);
+    this.setDoorOpen(0);
+    this.app.onRoofStart();
+  }
+
+  /* ---------------------------------------------------------------- */
+  startRoofExit() {
+    if (this.phase !== "running") return;
+    this.locationT = 0;
+    this.phase = "roofDown";
+    // препятствия впереди убираем, но площадку под ногами не трогаем
+    this.world.clearAhead(-110, 14, true);
+    this.app.onRoofEnd();
+  }
+
+  /* ---------------------------------------------------------------- */
+  /**
+   * Концовка 3: бельевая верёвка ловит бегуна. Это не удар, а заматывание —
+   * своя короткая анимация и отдельный финал на экране поражения.
+   */
+  startWrap(hit) {
+    if (this.phase !== "running") return;
+    this.phase = "wrapped";
+    this.crashType = "wrap";
+    this.wrapT = 0;
+    const idx = this.world.obstacles.indexOf(hit);
+    if (idx >= 0) {
+      this.world.group.remove(hit.group);
+      this.world.obstacles.splice(idx, 1);
+    }
+    this.runner.boost = false;
+    this.shield = false;
+    this.runner.setShield(false);
+    this.wrapCloth.visible = true;
+    const rings = this.wrapCloth.userData.rings;
+    for (let i = 0; i < rings.length; i++) {
+      rings[i].scale.set(2.6, 1, 2.6);
+      rings[i].position.y = 0.25 + i * 0.55;
+    }
+    this.wrapCloth.position.set(this.player.x, 0, 0);
+    this.shake = Math.max(this.shake, 0.8);
+    this.app.audio.sfx("hit");
+    this.app.audio.setDucked(true);
+    this.app.flashHit(false);
   }
 
   /* ---------------------------------------------------------------- */
@@ -706,14 +950,36 @@ export class GameScene {
           this.world.enableRobocops();
           this.app.onRobocopsStart();
         }
-        if (!this.sewerStarted && stats.score >= (this.sewerAt || SEWER_ENTRY_SCORE)) {
-          this.startSewerEntry();
-        } else if (
-          this.sewerActive &&
-          !this.sewerFinished &&
-          stats.score >= this.sewerEndScore
+        // Портал доп. локации: люк или дверь здания появляются на дальнем
+        // краю и едут вместе с дорогой — катсцена начинается только когда
+        // портал дошёл до бегуна, а не в момент набора очков.
+        if (this.portal) {
+          this.portal.z += this.speed * dt;
+          const portalObj =
+            this.portal.kind === "roof" ? this.buildingDoor : this.manhole;
+          portalObj.position.z = this.portal.z;
+          if (this.portal.z >= PORTAL_TRIGGER_Z) {
+            const kind = this.portal.kind;
+            this.portal = null;
+            if (kind === "sewer") this.startSewerEntry();
+            else this.startRoofEntry();
+          }
+        }
+        if (
+          !this.portal &&
+          !this.locationKind &&
+          !this.locationActive &&
+          stats.score >= this.nextTransitionAt
         ) {
-          this.startSewerExit();
+          this.spawnLocationPortal();
+        } else if (
+          this.locationActive &&
+          !this.locationExiting &&
+          stats.score >= this.locationEndScore
+        ) {
+          this.locationExiting = true;
+          if (this.locationKind === "roof") this.startRoofExit();
+          else this.startSewerExit();
         } else if (
           this.policeReturnPending &&
           !this.policeActive &&
@@ -746,6 +1012,7 @@ export class GameScene {
       if (this.sewerT >= SEWER_IN_DURATION) {
         this.world.setSewerMode(true);
         this.sewerActive = true;
+        this.locationActive = true;
         this.phase = "running";
         this.manhole.visible = false;
         // the exit hatch stays hidden until the climb begins: hanging above
@@ -775,8 +1042,13 @@ export class GameScene {
       this.runner.contactShadow.material.opacity = 0.5 * (1 - riseK);
 
       if (this.sewerT >= SEWER_OUT_DURATION) {
+        // расчищаем коридор перед подъёмом, чтобы на улице не влететь в то,
+        // что пришло вместе с люком
+        this.world.clearAhead(-80, 14);
         this.world.setSewerMode(false);
         this.sewerActive = false;
+        this.locationActive = false;
+        this.locationKind = null;
         this.phase = "running";
         this.ceilingHatch.visible = false;
         this.exitLadder.visible = false;
@@ -788,6 +1060,166 @@ export class GameScene {
         this.policeReturnScore = stats.score + POLICE_RETURN_AFTER;
         this.rain.setEnabled(this.app.settings.get("quality") === "high");
         this.app.audio.sfx("siren");
+      }
+    } else if (this.phase === "roofIn") {
+      // катсцена входа: бегун влетает в подсвеченную дверь здания;
+      // погоня не отваливается — на крышах полиция продолжает идти следом
+      this.locationT += dt;
+      this.speed = damp(this.speed, 0, 4, dt);
+      this.world.update(dt, this.speed, this.player);
+      this.police.update(dt, this.player, false);
+
+      const k = clamp(this.locationT / ROOF_IN_DURATION, 0, 1);
+      const ease = (v) => v * v * (3 - 2 * v);
+      const moveK = ease(clamp(k / 0.75, 0, 1));
+      const openK = ease(clamp((k - 0.15) / 0.45, 0, 1));
+
+      this.setDoorOpen(openK);
+      this.runner.update(dt, "run", this.speed);
+      this.runner.group.position.set(0, 0, PORTAL_TRIGGER_Z * moveK);
+      this.runner.group.rotation.set(0, 0, 0);
+      this.runner.contactShadow.material.opacity = 0.5 * (1 - moveK * 0.8);
+
+      if (this.locationT >= ROOF_IN_DURATION) {
+        this.world.setRoofMode(true);
+        this.world.enterRoof();
+        this.locationActive = true;
+        this.phase = "roofOn";
+        this.locationT = 0;
+        const p = this.player;
+        p.lane = 1;
+        p.x = 0;
+        p.y = 0;
+        p.vy = 0;
+        p.sliding = 0;
+        p.grounded = true;
+        p.support = 0;
+        this.buildingDoor.position.set(0, 0, PORTAL_TRIGGER_Z);
+        this.setDoorOpen(1);
+        this.runner.group.position.set(0, 0, PORTAL_TRIGGER_Z);
+        this.app.audio.sfx("siren");
+      }
+    } else if (this.phase === "roofOn") {
+      // выбегание из двери на крыши
+      this.locationT += dt;
+      this.speed = damp(this.speed, START_SPEED * 0.7, 4, dt);
+      this.world.update(dt, this.speed, this.player);
+      this.police.update(dt, this.player, false);
+
+      const k = clamp(this.locationT / ROOF_ON_DURATION, 0, 1);
+      const ease = (v) => v * v * (3 - 2 * v);
+      this.runner.update(dt, "run", this.speed);
+      this.runner.group.position.set(0, 0, PORTAL_TRIGGER_Z * (1 - ease(k)));
+      this.runner.group.rotation.set(0, 0, 0);
+      this.runner.contactShadow.material.opacity = 0.2 + 0.3 * ease(k);
+      this.setDoorOpen(1 - k);
+
+      if (this.locationT >= ROOF_ON_DURATION) {
+        this.phase = "running";
+        this.buildingDoor.visible = false;
+        this.runner.group.position.set(this.player.x, 0, 0);
+        this.runner.contactShadow.material.opacity = 0.5;
+      }
+    } else if (this.phase === "roofDown") {
+      // выход с крыш: та же дверь-лестничная клетка уводит вниз, на улицу
+      this.locationT += dt;
+      this.speed = damp(this.speed, 0, 4, dt);
+      this.world.update(dt, this.speed, this.player);
+      this.police.update(dt, this.player, false);
+
+      const k = clamp(this.locationT / ROOF_DOWN_DURATION, 0, 1);
+      const ease = (v) => v * v * (3 - 2 * v);
+      const moveK = ease(clamp(k / 0.75, 0, 1));
+      const openK = ease(clamp((k - 0.15) / 0.45, 0, 1));
+
+      this.buildingDoor.visible = true;
+      this.buildingDoor.position.set(0, 0, PORTAL_TRIGGER_Z);
+      this.setDoorOpen(openK);
+      this.runner.update(dt, "run", this.speed);
+      this.runner.group.position.set(0, 0, PORTAL_TRIGGER_Z * moveK);
+      this.runner.group.rotation.set(0, 0, 0);
+      this.runner.contactShadow.material.opacity = 0.5 * (1 - moveK * 0.8);
+
+      if (this.locationT >= ROOF_DOWN_DURATION) {
+        this.world.setRoofMode(false);
+        this.world.clearAhead(-80, 14);
+        this.locationActive = false;
+        this.locationKind = null;
+        this.phase = "streetIn";
+        this.locationT = 0;
+        const p = this.player;
+        p.lane = 1;
+        p.x = 0;
+        p.y = 0;
+        p.vy = 0;
+        p.sliding = 0;
+        p.grounded = true;
+        p.support = 0;
+        this.buildingDoor.position.set(0, 0, PORTAL_TRIGGER_Z);
+        this.setDoorOpen(1);
+        this.runner.group.position.set(0, 0, PORTAL_TRIGGER_Z);
+        this.app.audio.sfx("siren");
+      }
+    } else if (this.phase === "streetIn") {
+      // выбегание из подъезда на улицу
+      this.locationT += dt;
+      this.speed = damp(this.speed, START_SPEED * 0.7, 4, dt);
+      this.world.update(dt, this.speed, this.player);
+      this.rain.update(dt, this.speed, this.player.x, 7);
+      this.police.update(dt, this.player, false);
+
+      const k = clamp(this.locationT / STREET_IN_DURATION, 0, 1);
+      const ease = (v) => v * v * (3 - 2 * v);
+      this.runner.update(dt, "run", this.speed);
+      this.runner.group.position.set(0, 0, PORTAL_TRIGGER_Z * (1 - ease(k)));
+      this.runner.group.rotation.set(0, 0, 0);
+      this.runner.contactShadow.material.opacity = 0.2 + 0.3 * ease(k);
+      this.setDoorOpen(1 - k);
+
+      if (this.locationT >= STREET_IN_DURATION) {
+        this.phase = "running";
+        this.buildingDoor.visible = false;
+        this.runner.group.position.set(this.player.x, 0, 0);
+        this.runner.contactShadow.material.opacity = 0.5;
+      }
+    } else if (this.phase === "wrapped") {
+      // концовка 3: бельё наматывается на бегуна спиралью
+      this.wrapT += dt;
+      this.speed = damp(this.speed, 0, 5, dt);
+      this.world.update(dt, this.speed, this.player);
+      this.rain.update(dt, this.speed, this.player.x, 7);
+      this.police.update(dt, this.player, false);
+
+      const k = clamp(this.wrapT / WRAP_DURATION, 0, 1);
+      const ease = k * k * (3 - 2 * k);
+      const p = this.player;
+      p.sliding = 0;
+      p.grounded = true;
+      p.y = 0;
+      p.vy = 0;
+      this.runner.update(dt, "idle", 0);
+      this.runner.group.position.set(p.x, 0, 0);
+      this.runner.group.rotation.set(
+        Math.sin(ease * Math.PI) * 0.22,
+        ease * Math.PI * 3.4,
+        Math.sin(ease * Math.PI * 2) * 0.14
+      );
+      this.runner.contactShadow.material.opacity = 0.5;
+
+      const rings = this.wrapCloth.userData.rings;
+      for (let i = 0; i < rings.length; i++) {
+        const ring = rings[i];
+        const tight = 2.6 - ease * 1.6;
+        ring.scale.set(tight, 1, tight);
+        ring.position.y = 0.25 + i * 0.55 + ease * (1.25 - i * 0.35);
+        ring.rotation.z = ease * Math.PI * (3 + i * 1.7);
+      }
+      this.wrapCloth.position.set(p.x, 0, 0);
+
+      if (this.wrapT >= WRAP_DURATION) {
+        this.phase = "over";
+        this.shake = 0.2;
+        if (this.onGameOver) this.onGameOver(this.getStats(), "wrap");
       }
     } else if (this.phase === "nuking") {
       this.nukeT += dt;
@@ -838,8 +1270,13 @@ export class GameScene {
     } else {
       // game over: keep the scene alive but frozen
       this.world.update(dt, 0, this.player);
-      this.runner.update(dt, "dead", 0);
-      this.runner.group.rotation.z -= dt * 0.05;
+      if (this.crashType === "wrap") {
+        // в концовке 3 бегун остаётся стоящим, полностью стянутый тканью
+        this.runner.update(dt, "idle", 0);
+      } else {
+        this.runner.update(dt, "dead", 0);
+        this.runner.group.rotation.z -= dt * 0.05;
+      }
       this.police.update(dt, this.player, this.policeActive);
     }
 
@@ -874,7 +1311,22 @@ export class GameScene {
         this.crash("ditch");
         return;
       }
-      if (this.shield) {
+      // в крышу следующего здания вписаться — то же самое, что упасть
+      if (q.hit.type === "roof") {
+        this.crash("fall");
+        return;
+      }
+      // бельевая верёвка: без щита это не удар, а заматывание (концовка 3)
+      if (q.hit.wrap) {
+        if (this.shield) {
+          this.absorbHit(q.hit);
+        } else if (this.shieldGrace > 0) {
+          this.world.destroyObstacle(q.hit);
+        } else {
+          this.startWrap(q.hit);
+          return;
+        }
+      } else if (this.shield) {
         // one-time save: vaporize the obstacle and keep running
         this.absorbHit(q.hit);
       } else if (this.shieldGrace > 0) {
@@ -906,10 +1358,18 @@ export class GameScene {
     }
 
     if (p.y < 0) {
-      p.y = 0;
-      p.vy = 0;
-      p.grounded = true;
-      p.support = 0;
+      if (this.world.roofMode) {
+        // под ногами пустота: крыш больше нет, забег окончен падением
+        if (p.y < -2.2) {
+          this.crash("fall");
+          return;
+        }
+      } else {
+        p.y = 0;
+        p.vy = 0;
+        p.grounded = true;
+        p.support = 0;
+      }
     }
 
     // ---- pose + transform ----
@@ -926,9 +1386,15 @@ export class GameScene {
     r.boost = this.boost > 0;
     r.update(dt, pose, this.speed);
 
-    r.contactShadow.position.y = p.support - p.y + 0.012;
-    const height = p.y - p.support;
-    r.contactShadow.material.opacity = clamp(0.65 - height * 0.22, 0.12, 0.65);
+    const overVoid = !Number.isFinite(q.support);
+    if (overVoid) {
+      // игрок над пропастью: тень контакта не должна висеть в воздухе
+      r.contactShadow.material.opacity = 0;
+    } else {
+      r.contactShadow.position.y = q.support - p.y + 0.012;
+      const height = p.y - q.support;
+      r.contactShadow.material.opacity = clamp(0.65 - height * 0.22, 0.12, 0.65);
+    }
   }
 
   /* ---------------------------------------------------------------- */
@@ -960,6 +1426,40 @@ export class GameScene {
       this.lookTarget.z = -6.0;
       this.camera.lookAt(this.lookTarget);
       this.camera.fov = damp(this.camera.fov, 58, 2, dt);
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+
+    if (
+      this.phase === "roofIn" ||
+      this.phase === "roofOn" ||
+      this.phase === "roofDown" ||
+      this.phase === "streetIn"
+    ) {
+      // дверные катсцены: камера стоит на месте и следит за входом/выходом
+      const goingIn = this.phase === "roofIn" || this.phase === "roofDown";
+      this.camera.position.x = damp(this.camera.position.x, 0, 4, dt);
+      this.camera.position.y = damp(this.camera.position.y, goingIn ? 3.1 : 2.95, 4, dt);
+      this.camera.position.z = damp(this.camera.position.z, goingIn ? 4.6 : 5.6, 4, dt);
+      this.lookTarget.x = damp(this.lookTarget.x, 0, 5, dt);
+      this.lookTarget.y = damp(this.lookTarget.y, 1.55, 5, dt);
+      this.lookTarget.z = PORTAL_TRIGGER_Z;
+      this.camera.lookAt(this.lookTarget);
+      this.camera.fov = damp(this.camera.fov, 58, 2, dt);
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+
+    if (this.phase === "wrapped") {
+      // концовка 3: лёгкий наезд на запутавшегося бегуна
+      this.camera.position.x = damp(this.camera.position.x, this.player.x * 0.5, 5, dt);
+      this.camera.position.y = damp(this.camera.position.y, 2.6, 5, dt);
+      this.camera.position.z = damp(this.camera.position.z, 4.4, 4, dt);
+      this.lookTarget.x = damp(this.lookTarget.x, this.player.x, 6, dt);
+      this.lookTarget.y = damp(this.lookTarget.y, 1.35, 6, dt);
+      this.lookTarget.z = -1.0;
+      this.camera.lookAt(this.lookTarget);
+      this.camera.fov = damp(this.camera.fov, 52, 2.5, dt);
       this.camera.updateProjectionMatrix();
       return;
     }

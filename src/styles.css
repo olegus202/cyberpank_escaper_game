@@ -843,6 +843,12 @@ input[type="range"]::-moz-range-thumb {
 .over-panel.police .over-title {
   text-shadow: 0 0 30px rgba(255, 40, 70, 0.6), 4px 0 0 rgba(255, 40, 70, 0.35), -4px 0 0 rgba(80, 140, 255, 0.35);
 }
+.over-panel.wrap { border-color: rgba(77, 243, 255, 0.34); }
+.over-panel.wrap::before { background: linear-gradient(90deg, transparent, var(--cyan)); }
+.over-panel.wrap .over-kicker { color: rgba(150, 240, 255, 0.85); }
+.over-panel.wrap .over-title {
+  text-shadow: 0 0 30px rgba(77, 243, 255, 0.55), 3px 0 0 rgba(255, 46, 136, 0.4), -3px 0 0 rgba(77, 243, 255, 0.45);
+}
 
 .toast-global {
   position: absolute; left: 50%; top: 7%; transform: translate(-50%, -10px);

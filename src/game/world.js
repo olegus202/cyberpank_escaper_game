@@ -103,6 +103,11 @@ export class World {
     this.robocopsEnabled = false;
     this.nextRobocopZone = Infinity;
     this.sewerMode = false;
+    this.roofMode = false;
+    // world-z of the far edge of the last generated roof piece; the pipeline
+    // extends roofs from here so the pieces link up instead of leaving a fatal
+    // hole between the seed runway and the first pattern
+    this.roofLastFarZ = 18;
     this.shieldGapScale = 1;
     this.targetGapScale = 1;
     this.magnetRangeScale = 1;
@@ -410,6 +415,49 @@ export class World {
         opacity: 0.92,
         toneMapped: false,
       }),
+      // --- roof location ---
+      roofDeck: new THREE.MeshStandardMaterial({
+        color: 0x0a0d16,
+        roughness: 0.78,
+        metalness: 0.34,
+        emissive: 0x081020,
+        emissiveIntensity: 0.28,
+      }),
+      roofEdge: emissive(0x4df3ff, 1.5, 0x031014),
+      roofEdgePink: emissive(0xff2e88, 1.35, 0x160410),
+      roofParapet: metal(0x151b28, 0.62),
+      roofVent: metal(0x1d2634, 0.5),
+      roofVentGlow: emissive(0x4df3ff, 1.8, 0x031014),
+      clothA: new THREE.MeshStandardMaterial({
+        color: 0x3a1630,
+        emissive: 0xff2e88,
+        emissiveIntensity: 0.7,
+        roughness: 0.82,
+        metalness: 0.05,
+        side: THREE.DoubleSide,
+      }),
+      clothB: new THREE.MeshStandardMaterial({
+        color: 0x123038,
+        emissive: 0x4df3ff,
+        emissiveIntensity: 0.6,
+        roughness: 0.82,
+        metalness: 0.05,
+        side: THREE.DoubleSide,
+      }),
+      clothC: new THREE.MeshStandardMaterial({
+        color: 0x241a3a,
+        emissive: 0x8b5cff,
+        emissiveIntensity: 0.6,
+        roughness: 0.82,
+        metalness: 0.05,
+        side: THREE.DoubleSide,
+      }),
+      civDrone: metal(0x1a2233, 0.36),
+      civDroneGlow: emissive(0x4df3ff, 2.0, 0x031014),
+      policeShell: metal(0x101522, 0.32),
+      policeRed: emissive(0xff2438, 2.6, 0x1a0306),
+      policeBlue: emissive(0x3d7bff, 2.4, 0x030b1a),
+      policeLamp: emissive(0xfff2c4, 2.0, 0x1a1405),
     };
 
     this.geo = {
@@ -626,6 +674,278 @@ export class World {
     }
   }
 
+  /* ================================================================ */
+  /*  ROOFTOPS                                                        */
+  /* ================================================================ */
+  /**
+   * Кусок крыши. Создаётся препятствием-платформой: движение, коллизии и
+   * despawn работают как у остальных объектов. `nearZ` — ближний край,
+   * длина уходит вперёд (в −z). Курсор `roofLastFarZ` всегда равен дальнему
+   * краю последней площадки, поэтому куски соединяются в непрерывную цепь.
+   */
+  addRoofFloor(nearZ, length) {
+    const len = Math.max(7, length);
+    const centerZ = nearZ - len / 2;
+    const o = this.addObstacle("roof", 1, centerZ, { len });
+    this.roofLastFarZ = centerZ - len / 2;
+    return o;
+  }
+
+  /** Сбрасывает крыши и начинает цепь площадок прямо под игроком. */
+  enterRoof() {
+    this.dropAllObstacles();
+    this.roofLastFarZ = 18;
+    this.addRoofFloor(18, 132);
+    this.extendRoofs();
+  }
+
+  /**
+   * dostroyka крыш: пока дальний край цепи не ушёл за линию спавна,
+   * достраиваем вперёд новые куски и узоры препятствий.
+   */
+  extendRoofs() {
+    let guard = 0;
+    while (this.roofLastFarZ > SPAWN_Z && guard++ < 8) {
+      this.buildRoofSegment(this.roofLastFarZ);
+    }
+  }
+
+  /**
+   * Один «кусок забегa» по крышам: длина площадки, разрыв до следующей
+   * и содержимое. Разрывы и секции без крыши — это настоящие провалы:
+   * под игроком нет опоры, и он падает.
+   */
+  buildRoofSegment(nearZ) {
+    const table = [
+      ["vents", 22],
+      ["laundry", 18],
+      ["policeDrones", 15],
+      ["gap", 17],
+      ["fire", 12],
+      ["droneRun", 16],
+    ];
+    let total = 0;
+    for (const entry of table) total += entry[1];
+    let roll = Math.random() * total;
+    let kind = table[0][0];
+    for (const entry of table) {
+      roll -= entry[1];
+      if (roll <= 0) {
+        kind = entry[0];
+        break;
+      }
+    }
+
+    const lane = randInt(0, 2);
+    const others = [0, 1, 2].filter((l) => l !== lane);
+    const laneB = pick(others);
+    const laneC = others.find((l) => l !== laneB);
+
+    if (kind === "droneRun") {
+      // стартовая площадка, затем провал без крыши — прыжки по гражданским
+      // дронам-баржам. Шаг подобран так, чтобы цепочка читалась на любой
+      // скорости забега: запрыгиваешь на первый — дальше идёшь серией прыжков
+      this.addRoofFloor(nearZ, 12);
+      const padEnd = this.roofLastFarZ;
+      const n = randInt(4, 5);
+      const step = 8;
+      let cur = pick([0, 1, 2]);
+      for (let i = 0; i < n; i++) {
+        const dz = padEnd - 6 - i * step;
+        this.addObstacle("civdrone", cur, dz);
+        this.addCoin(cur, dz, 1.4);
+        // часть прыжков остаётся в той же полосе — иначе смена линий на
+        // узких баржах превращает секцию в лотерею
+        if (chance(0.55)) cur = pick([0, 1, 2].filter((l) => l !== cur));
+      }
+      this.roofLastFarZ = padEnd - 6 - (n - 1) * step - 9;
+      return;
+    }
+
+    if (kind === "gap") {
+      // разрыв между зданиями: короткий кусок крыши, потом пустота
+      const len = rand(15, 19);
+      this.addRoofFloor(nearZ, len);
+      const edge = this.roofLastFarZ;
+      const gap = rand(10, 16);
+      this.roofLastFarZ = edge - gap;
+      if (chance(0.35)) this.addObstacle("vent", pick([lane, laneB]), nearZ - 6);
+      // монеты рисуют дугу прыжка через провал
+      for (let i = 0; i < 7; i++) {
+        const k = i / 6;
+        this.addCoin(lane, edge + 3 - (gap + 5) * k, 1.1 + Math.sin(k * Math.PI) * 1.15);
+      }
+      return;
+    }
+
+    // остальные варианты — сплошная площадка
+    const len = kind === "fire" ? rand(28, 34) : rand(20, 27);
+    this.addRoofFloor(nearZ, len);
+    const base = nearZ - rand(5, 7);
+    // препятствие не должно висеть над провалом: ставим только то, что
+    // гарантированно попадает на площадку
+    const inside = (z) => z > nearZ - len + 3;
+
+    if (kind === "vents") {
+      const maxRows = Math.max(1, Math.floor((len - 8) / 9));
+      const rows = randInt(1, maxRows);
+      let cur = lane;
+      for (let i = 0; i < rows; i++) {
+        const z = base - i * 9;
+        this.addObstacle("vent", cur, z);
+        if (chance(0.6)) {
+          this.addObstacle("vent", pick([0, 1, 2].filter((l) => l !== cur)), z - rand(0.5, 2));
+        }
+        this.addCoinArc(cur, z, 5, 2.0, 1.1);
+        cur = pick([0, 1, 2].filter((l) => l !== cur));
+      }
+      this.addCoinLine(laneC, nearZ - len + 4, 4, 2.2);
+    } else if (kind === "laundry") {
+      const rows = chance(0.4) && len >= 24 ? 2 : 1;
+      let cur = lane;
+      for (let i = 0; i < rows; i++) {
+        const z = base - i * 11;
+        this.addObstacle("laundry", cur, z);
+        if (chance(0.5)) {
+          this.addObstacle("laundry", pick([0, 1, 2].filter((l) => l !== cur)), z - rand(1, 3));
+        }
+        this.addCoinLine(cur, z + 2, 4, 2.1, 0.62);
+        cur = pick([0, 1, 2].filter((l) => l !== cur));
+      }
+      const extra = nearZ - len + 4;
+      if (chance(0.35) && inside(extra)) this.addObstacle("vent", laneC, extra);
+    } else if (kind === "policeDrones") {
+      const maxRows = Math.max(1, Math.floor((len - 10) / 12));
+      const rows = randInt(1, maxRows + 1);
+      let cur = lane;
+      for (let i = 0; i < rows; i++) {
+        const z = base - i * 12;
+        if (!inside(z)) break;
+        // каждый дрон — отдельный выбор: перепрыгнуть или проскользнуть
+        this.addObstacle("policeDrone", cur, z, { mode: chance(0.5) ? "low" : "high" });
+        if (i === 0 && chance(0.4)) {
+          this.addObstacle("policeDrone", pick([0, 1, 2].filter((l) => l !== cur)), z - rand(1, 3), {
+            mode: chance(0.5) ? "low" : "high",
+          });
+        }
+        cur = pick([0, 1, 2].filter((l) => l !== cur));
+      }
+      this.addCoinLine(laneC, nearZ - len + 4, 5, 2.2);
+    } else if (kind === "fire") {
+      // полицейская стрельба с крыш: боковые турели плюс обычные препятствия
+      if (this.onPoliceSiren) this.onPoliceSiren();
+      [-1, 1].forEach((side, i) => {
+        const s = this.addObstacle("shooter", 1, base - i * 13);
+        s.x = side * 5.4;
+        s.group.position.x = s.x;
+      });
+      const rows = randInt(2, 3);
+      let cur = lane;
+      for (let i = 0; i < rows; i++) {
+        const z = base - 4 - i * 10;
+        if (!inside(z)) break;
+        this.addObstacle(chance(0.5) ? "vent" : "laundry", cur, z);
+        cur = pick([0, 1, 2].filter((l) => l !== cur));
+      }
+      this.addCoinLine(laneC, nearZ - len + 5, 6, 2.2, 0.95);
+    } else {
+      this.addCoinLine(lane, nearZ - 6, 6, 2.2);
+      const extraZ = base - rand(3, 8);
+      if (chance(0.4) && inside(extraZ)) this.addObstacle("vent", pick([laneB, laneC]), extraZ);
+    }
+  }
+
+  /** Убирает все объекты улицы перед входом на крыши. */
+  dropAllObstacles() {
+    for (const o of this.obstacles) this.group.remove(o.group);
+    this.obstacles.length = 0;
+    for (const l of this.lasers) {
+      this.group.remove(l.group);
+      if (l.glow) l.glow.material.dispose();
+    }
+    this.lasers.length = 0;
+    for (let i = this.pickups.length - 1; i >= 0; i--) {
+      this.group.remove(this.pickups[i].group);
+    }
+    this.pickups.length = 0;
+    this.policeShotHit = false;
+  }
+
+  /** Сносит только «крышные» объекты — вызывается при выходе на улицу. */
+  dropRoofEntities() {
+    const roofTypes = new Set(["roof", "vent", "laundry", "policeDrone", "civdrone", "shooter"]);
+    for (let i = this.obstacles.length - 1; i >= 0; i--) {
+      if (!roofTypes.has(this.obstacles[i].type)) continue;
+      this.group.remove(this.obstacles[i].group);
+      this.obstacles.splice(i, 1);
+    }
+    for (const l of this.lasers) {
+      this.group.remove(l.group);
+      if (l.glow) l.glow.material.dispose();
+    }
+    this.lasers.length = 0;
+    this.policeShotHit = false;
+  }
+
+  /** После крыш уличные таймеры бонусов не должны выстрелить пачкой. */
+  refreshPowerupTimers() {
+    this.nextBoost = Math.max(this.nextBoost, this.distance + rand(120, 260));
+    this.nextShield = Math.max(this.nextShield, this.distance + rand(100, 220));
+    this.nextMagnet = Math.max(this.nextMagnet, this.distance + rand(120, 260));
+    this.nextDouble = Math.max(this.nextDouble, this.distance + rand(120, 260));
+  }
+
+  setRoofMode(enabled) {
+    const was = this.roofMode;
+    this.roofMode = Boolean(enabled);
+    if (enabled) {
+      this.sewerMode = false;
+    } else if (was) {
+      this.dropRoofEntities();
+      this.nextSpawn = this.distance + 60;
+      this.refreshPowerupTimers();
+    }
+    const onStreet = !this.sewerMode && !this.roofMode;
+    this.city.group.visible = !this.sewerMode;
+    // город уходит вниз: забег ощущается крышами, а не новой улицей
+    this.city.group.position.y = this.roofMode ? -16 : 0;
+    this.streetFloor.visible = onStreet;
+    this.sewerGroup.visible = this.sewerMode;
+    this.dashes.visible = onStreet;
+
+    if (this.scene.fog) {
+      this.scene.fog.color.set(this.roofMode ? 0x070713 : 0x070311);
+      this.scene.fog.near = this.roofMode ? 24 : 30;
+      this.scene.fog.far = this.roofMode ? 170 : 180;
+    }
+    if (this.scene.background) {
+      this.scene.background.set(this.roofMode ? 0x05040e : 0x04030b);
+    }
+  }
+
+  /**
+   * Убирает всё, что стоит на пути в момент перехода. Игрок не должен
+   * умереть о препятствие, случайно оказавшееся у входа или выхода.
+   * `keepFloor` — не трогать сами площадки крыш и дроны-платформы: под
+   * ногами у бегуна пол исчезнуть не должен.
+   */
+  clearAhead(fromZ = -90, toZ = 24, keepFloor = false) {
+    const floorTypes = new Set(["roof", "civdrone"]);
+    for (let i = this.obstacles.length - 1; i >= 0; i--) {
+      const o = this.obstacles[i];
+      if (o.z < fromZ || o.z > toZ) continue;
+      if (keepFloor && floorTypes.has(o.type)) continue;
+      this.group.remove(o.group);
+      this.obstacles.splice(i, 1);
+    }
+    for (const l of this.lasers) {
+      this.group.remove(l.group);
+      if (l.glow) l.glow.material.dispose();
+    }
+    this.lasers.length = 0;
+    this.policeShotHit = false;
+  }
+
   buildDashes() {
     const count = 74;
     const geo = new THREE.BoxGeometry(0.1, 0.02, 2.6);
@@ -838,6 +1158,8 @@ export class World {
     // прошлый забег мог оборваться в коллекторе: без этого улица оставалась
     // скрытой, новый забег начинался прямо в тоннеле, и перехода на 10000
     // очков просто не было видно. Сбрасываем и видимость, и свет/туман.
+    this.roofLastFarZ = 18;
+    this.setRoofMode(false);
     this.setSewerMode(false);
     this.exitHoleOpen = false;
     this.targetGapScale = 1;
@@ -881,10 +1203,19 @@ export class World {
 
   setSewerMode(enabled) {
     this.sewerMode = enabled;
+    if (enabled && this.roofMode) {
+      // на случай прямого перехода: крыши разбираем полностью
+      this.roofMode = false;
+      this.dropRoofEntities();
+      this.nextSpawn = this.distance + 60;
+    }
+    const onStreet = !enabled && !this.roofMode;
     this.city.group.visible = !enabled;
-    this.streetFloor.visible = !enabled;
+    // город уходит вниз на время забега по крышам: так чувствуется высота
+    this.city.group.position.y = this.roofMode ? -16 : 0;
+    this.streetFloor.visible = onStreet;
     this.sewerGroup.visible = enabled;
-    this.dashes.visible = !enabled;
+    this.dashes.visible = onStreet;
 
     // nothing is despawned on the way in or out: the props keep their place
     // and hitboxes, they only get relabelled visually
@@ -938,9 +1269,17 @@ export class World {
     this.updateDashes(dz);
     this.moveSewerProps(dz);
 
+    // крыши — своя конвейерная цепь: курсор едет вместе с миром, а новые
+    // площадки достраиваются, как только цепь освобождает линию спавна
+    if (this.roofMode) {
+      this.roofLastFarZ += dz;
+      this.extendRoofs();
+    }
+
     this.roadTex.offset.y -= dz / 9.2;
 
-    while (this.distance >= this.nextSpawn) {
+    // на крышах узор рисует extendRoofs, уличный конвейер стоит
+    while (!this.roofMode && this.distance >= this.nextSpawn) {
       const long = this.spawnPatternAt(SPAWN_Z);
       this.nextSpawn += this.gapFor(speed);
       if (long) this.nextSpawn += 14;
@@ -989,6 +1328,22 @@ export class World {
           o.fireTimer -= dt;
           if (o.fireTimer <= 0 && o.z > -70 && o.z < -30) {
             o.fireTimer = rand(1.05, 1.7);
+            this.fireRobocopLaser(o, player);
+          }
+        }
+      }
+      // крышные турели стреляют дольше и беруг линию игрока: от них нужно
+      // уходить сменой полосы, а не только подкатом
+      if (o.type === "shooter" && player) {
+        if (!o.armed && o.z > -90) {
+          o.armed = true;
+          o.fireTimer = rand(0.4, 1.3);
+        }
+        if (o.armed) {
+          o.fireTimer -= dt;
+          if (o.fireTimer <= 0 && o.z > -95 && o.z < -8) {
+            o.fireTimer = rand(1.35, 2.0);
+            o.lane = clamp(Math.round(player.lane ?? 1), 0, 2);
             this.fireRobocopLaser(o, player);
           }
         }
@@ -1196,6 +1551,8 @@ export class World {
   }
 
   spawnPatternAt(z) {
+    // на крышах генерацией занимается extendRoofs
+    if (this.roofMode) return false;
     if (this.sewerMode) {
       return this.spawnSewerPatternAt(z);
     }
@@ -1917,6 +2274,236 @@ export class World {
       o.top = 0;
       o.halfW = 0;
       o.halfD = 0.2;
+    } else if (type === "roof") {
+      // кусок крыши: платформа с настоящим фасадом вниз. В проигрыше между
+      // площадками игрок падает, а врезание в стену здания — это тоже падение
+      const len = Math.max(7, opts.len || 24);
+      // верх плиты — ровно y=0, на нём и стоит бегун
+      const slab = box(this.mats.roofDeck, 11.6, 4.8, len, 0, -2.4, 0);
+      slab.castShadow = false;
+      slab.receiveShadow = true;
+      group.add(slab);
+
+      [-1, 1].forEach((side) => {
+        const rail = box(this.mats.roofParapet, 0.3, 0.55, len, side * 5.65, 0.32, 0);
+        rail.castShadow = false;
+        group.add(rail);
+        const neon = box(
+          side > 0 ? this.mats.roofEdge : this.mats.roofEdgePink,
+          0.09,
+          0.07,
+          len - 0.4,
+          side * 5.48,
+          0.06,
+          0
+        );
+        neon.castShadow = false;
+        group.add(neon);
+      });
+
+      [-1, 1].forEach((dir) => {
+        const lip = box(this.mats.roofEdge, 11.0, 0.08, 0.14, 0, 0.05, dir * (len / 2 - 0.09));
+        lip.castShadow = false;
+        group.add(lip);
+      });
+
+      if (len >= 20) {
+        // декоративные коробки вентиляции по краям — не мешают бегуну
+        for (let i = 0; i < 2; i++) {
+          const ac = box(
+            this.mats.roofVent,
+            rand(1.0, 1.6),
+            rand(0.5, 0.9),
+            rand(1.0, 1.8),
+            (i === 0 ? -1 : 1) * rand(4.4, 5.1),
+            0.3,
+            rand(-len / 2 + 3, len / 2 - 3)
+          );
+          ac.castShadow = false;
+          group.add(ac);
+        }
+        const mastX = (chance(0.5) ? -1 : 1) * rand(4.3, 5.2);
+        const mast = box(this.mats.roofParapet, 0.08, 2.2, 0.08, mastX, 1.6, rand(-len / 2 + 2, len / 2 - 2));
+        mast.castShadow = false;
+        group.add(mast);
+        const lamp = new THREE.Mesh(this.geo.lamp, this.mats.red);
+        lamp.position.set(mastX, 2.75, mast.position.z);
+        group.add(lamp);
+      }
+
+      o.top = 0;
+      o.bottom = -4.6;
+      o.halfW = 6.05;
+      o.halfD = len / 2;
+      o.platform = true;
+    } else if (type === "vent") {
+      // крышная вентиляция — перепрыгнуть
+      const body = box(this.mats.roofVent, 2.0, 0.62, 0.95, 0, 0.35, 0);
+      const cap = box(this.mats.dark, 2.15, 0.1, 1.05, 0, 0.71, 0);
+      const stripe = box(this.mats.roofVentGlow, 1.7, 0.08, 0.07, 0, 0.5, -0.52);
+      group.add(body, cap, stripe);
+      const fan = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.28, 0.28, 0.1, 8),
+        this.mats.metal
+      );
+      fan.position.set(0.55, 0.78, 0);
+      group.add(fan);
+      const lamp = new THREE.Mesh(this.geo.lamp, this.mats.cyan);
+      lamp.position.set(-0.85, 0.85, 0);
+      group.add(lamp);
+
+      o.top = 0.82;
+      o.halfW = 1.12;
+      o.halfD = 0.55;
+      o.animate = (time) => {
+        fan.rotation.y = time * 9;
+      };
+    } else if (type === "laundry") {
+      // вывешенное бельё — проскользнуть; удар стоя = заматывание (концовка 3)
+      [-1.35, 1.35].forEach((x) => {
+        const pole = box(this.mats.roofParapet, 0.14, 2.7, 0.14, x, 1.35, 0);
+        pole.castShadow = false;
+        group.add(pole);
+      });
+      const line = box(this.mats.metal, 2.85, 0.05, 0.05, 0, 2.42, 0);
+      line.castShadow = false;
+      group.add(line);
+
+      const cloths = [];
+      const clothMats = [this.mats.clothA, this.mats.clothB, this.mats.clothC];
+      [-1.05, -0.35, 0.35, 1.05].forEach((x, i) => {
+        const cloth = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.95), clothMats[i % 3]);
+        cloth.position.set(x, 1.82, 0);
+        group.add(cloth);
+        cloths.push({ mesh: cloth, phase: i * 1.3 });
+      });
+      const glow = glowSprite(0xff5aa6, 2.4, 0.25);
+      glow.position.set(0, 1.9, -0.1);
+      group.add(glow);
+
+      o.top = 3.4;
+      o.bottom = 1.48;
+      o.halfW = 1.42;
+      o.halfD = 0.24;
+      o.wrap = true;
+      o.animate = (time) => {
+        for (const c of cloths) {
+          c.mesh.rotation.z = Math.sin(time * 2.4 + c.phase) * 0.09;
+        }
+      };
+    } else if (type === "policeDrone") {
+      // дрон кибер-полиции впереди: low — перепрыгнуть, high — проскользнуть
+      const high = opts.mode === "high";
+      const bodyY = high ? 2.15 : 0.55;
+      const body = box(this.mats.policeShell, 1.7, 0.32, 1.0, 0, bodyY, 0);
+      body.castShadow = false;
+      group.add(body);
+      const eye = box(this.mats.policeRed, 0.9, 0.1, 0.08, 0, bodyY - 0.05, -0.53);
+      group.add(eye);
+      const light = new THREE.Mesh(this.geo.lamp, this.mats.policeLamp);
+      light.position.set(0, bodyY - 0.24, -0.2);
+      group.add(light);
+
+      const rotors = [];
+      [[-0.85, -0.55], [0.85, -0.55], [-0.85, 0.55], [0.85, 0.55]].forEach(([rx, rz]) => {
+        const arm = box(this.mats.policeShell, 0.1, 0.08, 0.7, rx * 0.7, bodyY + 0.1, rz * 0.7);
+        const rotor = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.4, 0.4, 0.04, 8),
+          this.mats.policeBlue
+        );
+        rotor.position.set(rx, bodyY + 0.18, rz);
+        group.add(arm, rotor);
+        rotors.push(rotor);
+      });
+      const redGlow = glowSprite(0xff2438, 1.3, 0.5);
+      redGlow.position.set(-0.95, bodyY + 0.05, 0.5);
+      const blueGlow = glowSprite(0x3d7bff, 1.3, 0.5);
+      blueGlow.position.set(0.95, bodyY + 0.05, 0.5);
+      group.add(redGlow, blueGlow);
+      if (!high) {
+        const beam = new THREE.Mesh(this.geo.plane, this.mats.screen);
+        beam.rotation.x = -Math.PI / 2.4;
+        beam.scale.set(1.5, 2.4, 1);
+        beam.position.set(0, bodyY - 1.2, -0.6);
+        group.add(beam);
+      }
+
+      o.top = high ? 3.3 : 0.95;
+      o.bottom = high ? 1.5 : -6;
+      o.halfW = 1.25;
+      o.halfD = 0.62;
+      o.animate = (time) => {
+        const blink = Math.sin(time * 10 + o.z * 0.3);
+        redGlow.material.opacity = 0.2 + Math.max(0, blink) * 0.5;
+        blueGlow.material.opacity = 0.2 + Math.max(0, -blink) * 0.5;
+        for (const r of rotors) r.rotation.y += 0.9;
+      };
+    } else if (type === "civdrone") {
+      // гражданский дрон-баржа: по ним прыгают через провал без крыши
+      const pad = box(this.mats.civDrone, 1.9, 0.2, 4.6, 0, 0.52, 0);
+      pad.castShadow = false;
+      group.add(pad);
+      const rim = box(this.mats.civDroneGlow, 1.95, 0.05, 0.06, 0, 0.63, -2.25);
+      const rimB = box(this.mats.civDroneGlow, 1.95, 0.05, 0.06, 0, 0.63, 2.25);
+      group.add(rim, rimB);
+
+      const rotors = [];
+      [
+        [-0.8, -1.5],
+        [0.8, -1.5],
+        [-0.8, 1.5],
+        [0.8, 1.5],
+      ].forEach(([rx, rz]) => {
+        const arm = box(this.mats.civDrone, 0.08, 0.06, 0.5, rx * 0.75, 0.68, rz * 0.9);
+        const rotor = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.34, 0.34, 0.035, 8),
+          this.mats.civDroneGlow
+        );
+        rotor.position.set(rx, 0.72, rz);
+        group.add(arm, rotor);
+        rotors.push(rotor);
+      });
+      const halo = glowSprite(0x4df3ff, 3.4, 0.3);
+      halo.position.set(0, 0.2, 0);
+      group.add(halo);
+      const phase = rand(0, 6);
+
+      o.top = 0.62;
+      o.bottom = -0.4;
+      o.halfW = 1.0;
+      o.halfD = 2.4;
+      o.platform = true;
+      o.animate = (time, dt) => {
+        group.position.y = Math.sin(time * 2.6 + phase) * 0.05;
+        for (const r of rotors) r.rotation.y += 0.7;
+        halo.material.opacity = 0.18 + Math.abs(Math.sin(time * 3 + phase)) * 0.12;
+      };
+    } else if (type === "shooter") {
+      // крышная турель: не мешает бежать, но простреливает полосу
+      const mount = box(this.mats.policeShell, 0.3, 1.9, 0.3, 0, 1.05, 0);
+      mount.castShadow = false;
+      const head = box(this.mats.policeShell, 0.85, 0.42, 0.6, 0, 2.1, 0);
+      const barrel = box(this.mats.policeRed, 0.14, 0.14, 0.7, 0, 2.05, -0.6);
+      const lens = new THREE.Mesh(this.geo.lamp, this.mats.policeRed);
+      lens.position.set(0, 2.28, -0.32);
+      const glow = glowSprite(0xff2438, 1.1, 0.5);
+      glow.position.set(0, 2.05, -0.55);
+      group.add(mount, head, barrel, lens, glow);
+      const strobe = box(this.mats.policeBlue, 0.9, 0.05, 0.07, 0, 2.35, 0);
+      strobe.castShadow = false;
+      group.add(strobe);
+
+      o.noCollide = true;
+      o.top = 0;
+      o.halfW = 0;
+      o.halfD = 0.4;
+      o.fireTimer = rand(0.4, 1.3);
+      o.armed = false;
+      o.animate = (time) => {
+        // материалы shared, поэтому мигание — видимостью, а не правкой материала
+        strobe.visible = Math.sin(time * 8 + o.z) > 0;
+        glow.material.opacity = 0.25 + Math.max(0, Math.sin(time * 8 + o.z)) * 0.5;
+      };
     }
 
     return o;
@@ -2051,6 +2638,8 @@ export class World {
     const lx = LANES[lane];
     for (const o of this.obstacles) {
       if (o.noCollide) continue;
+      // крыши и дроны — не «стена» для бонусов: луч может стоять на площадке
+      if (o.type === "roof" || o.type === "civdrone") continue;
       if (Math.abs(o.x - lx) < o.halfW + 0.6 && Math.abs(o.z - z) < o.halfD + pad) {
         return true;
       }
@@ -2175,7 +2764,7 @@ export class World {
     const pyMin = player.y;
     const pyMax = player.y + height;
 
-    let support = 0;
+    let support = this.roofMode ? -Infinity : 0;
     let hit = null;
 
     for (const o of this.obstacles) {
