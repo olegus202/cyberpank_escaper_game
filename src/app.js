@@ -64,6 +64,14 @@ import { GameScene, CHOICE_SCORE } from "./game/gameScene.js";
 
 const QUALITY_LABELS = { low: "низкое", medium: "среднее", high: "высокое" };
 
+/**
+ * Локальный запуск через start.bat выставляет VITE_DEV_ADMIN=1: в этом
+ * режиме панель разработчика доступна без облачного статуса и пароля.
+ * В собранной игре (GitHub Actions) переменной нет, поэтому панель
+ * по-прежнему открывается только по роли из облака.
+ */
+const DEV_ADMIN = String(import.meta.env?.VITE_DEV_ADMIN || "") === "1";
+
 export class App {
   constructor() {
     this.settings = new Settings();
@@ -2613,6 +2621,7 @@ export class App {
   }
 
   isDeveloper() {
+    if (DEV_ADMIN) return true;
     return (
       this.isAccountUnlocked() &&
       (this.roleStatus === ROLE_DEVELOPER || this.isOlegus202())
@@ -3163,7 +3172,7 @@ export class App {
   /* ================================================================ */
 
   async openAdminPanel() {
-    if (!this.isAccountUnlocked()) {
+    if (!this.isAccountUnlocked() && !DEV_ADMIN) {
       this.toast("Войдите в аккаунт, чтобы открыть админ-панель");
       return;
     }

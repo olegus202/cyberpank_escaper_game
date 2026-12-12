@@ -30,6 +30,25 @@ const DESPAWN_Z = 22;
 const PLAYER_LANE_SPEED_START = 15;
 const BOOST_BEAM_HEIGHT = 38;
 
+/* ------------------------------------------------------------------ */
+/*  Крыши                                                             */
+/* ------------------------------------------------------------------ */
+/* Генерация крыш собирает трассу из готовых блоков. У каждого блока    */
+/* один смысл: «прыгай», «подкатывайся», «перепрыгни провал» и т.д.    */
+/* Разрыв идёт только ПОСЛЕ площадки, поэтому впереди всегда видно,    */
+/* что будет дальше. Содержимое ставится только внутри площадки —      */
+/* препятствие не может оказаться над пустотой.                        */
+const ROOF_ROW_STEP = 10; // минимальный шаг между рядами препятствий, м
+const ROOF_BLOCKS = [
+  // id        вес  площадка, м     разрыв, м     ряды препятствий
+  { id: "vent", weight: 24, deck: [24, 32], gap: [0, 0], rows: [1, 2] },
+  { id: "laundry", weight: 20, deck: [22, 28], gap: [0, 0], rows: [1, 2] },
+  { id: "police", weight: 16, deck: [24, 30], gap: [0, 0], rows: [1, 2] },
+  { id: "chasm", weight: 18, deck: [18, 22], gap: [11, 15], rows: [0, 0] },
+  { id: "fire", weight: 12, deck: [32, 40], gap: [0, 0], rows: [2, 3] },
+  { id: "skyway", weight: 14, deck: [18, 22], gap: [0, 0], rows: [0, 0] },
+];
+
 const box = (material, sx, sy, sz, x = 0, y = 0, z = 0) => {
   const mesh = new THREE.Mesh(box.geo, material);
   mesh.scale.set(sx, sy, sz);
@@ -108,6 +127,8 @@ export class World {
     // extends roofs from here so the pieces link up instead of leaving a fatal
     // hole between the seed runway and the first pattern
     this.roofLastFarZ = 18;
+    // id последнего блока крыши — чтобы один и тот же блок не шёл дважды подряд
+    this.roofLastBlock = null;
     this.shieldGapScale = 1;
     this.targetGapScale = 1;
     this.magnetRangeScale = 1;
@@ -694,15 +715,15 @@ export class World {
   /** Сбрасывает крыши и начинает цепь площадок прямо под игроком. */
   enterRoof() {
     this.dropAllObstacles();
+    this.roofLastBlock = null;
     this.roofLastFarZ = 18;
     this.addRoofFloor(18, 132);
+    // стартовый разгон размечен монетами — бежать нужно по центру
+    this.addCoinLine(1, -12, 11, 8, 2.15);
     this.extendRoofs();
   }
 
-  /**
-   * dostroyka крыш: пока дальний край цепи не ушёл за линию спавна,
-   * достраиваем вперёд новые куски и узоры препятствий.
-   */
+  /** Достраивает блоки вперёд, пока цепь не ушла за линию спавна. */
   extendRoofs() {
     let guard = 0;
     while (this.roofLastFarZ > SPAWN_Z && guard++ < 8) {
@@ -711,147 +732,150 @@ export class World {
   }
 
   /**
-   * Один «кусок забегa» по крышам: длина площадки, разрыв до следующей
-   * и содержимое. Разрывы и секции без крыши — это настоящие провалы:
-   * под игроком нет опоры, и он падает.
+   * Следующий блок крыши. Один и тот же блок не выпадает дважды подряд:
+   * чередование площадок и провалов и есть весь рисунок забега.
    */
-  buildRoofSegment(nearZ) {
-    const table = [
-      ["vents", 22],
-      ["laundry", 18],
-      ["policeDrones", 15],
-      ["gap", 17],
-      ["fire", 12],
-      ["droneRun", 16],
-    ];
+  pickRoofBlock() {
+    const pool = ROOF_BLOCKS.filter((block) => {
+      if (block.id === this.roofLastBlock) return false;
+      // после провала нужна площадка на приземление, а не второй провал
+      if (block.id === "skyway" && this.roofLastBlock === "chasm") return false;
+      return true;
+    });
     let total = 0;
-    for (const entry of table) total += entry[1];
+    for (const block of pool) total += block.weight;
+
     let roll = Math.random() * total;
-    let kind = table[0][0];
-    for (const entry of table) {
-      roll -= entry[1];
+    let chosen = pool[pool.length - 1];
+    for (const block of pool) {
+      roll -= block.weight;
       if (roll <= 0) {
-        kind = entry[0];
+        chosen = block;
         break;
       }
     }
+    this.roofLastBlock = chosen.id;
+    return chosen;
+  }
 
-    const lane = randInt(0, 2);
-    const others = [0, 1, 2].filter((l) => l !== lane);
-    const laneB = pick(others);
-    const laneC = others.find((l) => l !== laneB);
+  /**
+   * Один блок = площадка + необязательный разрыв после неё. Содержимое
+   * ставится только внутри площадки, поэтому препятствие не может оказаться
+   * над пустотой. Разрыв идёт всегда ПОСЛЕ ровного участка: впереди игрок
+   * видит площадку, а не слепой прыжок в темноту.
+   */
+  buildRoofSegment(nearZ) {
+    const block = this.pickRoofBlock();
+    const deck = rand(block.deck[0], block.deck[1]);
+    const gap = block.gap[1] > 0 ? rand(block.gap[0], block.gap[1]) : 0;
 
-    if (kind === "droneRun") {
-      // стартовая площадка, затем провал без крыши — прыжки по гражданским
-      // дронам-баржам. Шаг подобран так, чтобы цепочка читалась на любой
-      // скорости забега: запрыгиваешь на первый — дальше идёшь серией прыжков
-      this.addRoofFloor(nearZ, 12);
-      const padEnd = this.roofLastFarZ;
-      const n = randInt(4, 5);
-      const step = 8;
-      let cur = pick([0, 1, 2]);
-      for (let i = 0; i < n; i++) {
-        const dz = padEnd - 6 - i * step;
-        this.addObstacle("civdrone", cur, dz);
-        this.addCoin(cur, dz, 1.4);
-        // часть прыжков остаётся в той же полосе — иначе смена линий на
-        // узких баржах превращает секцию в лотерею
-        if (chance(0.55)) cur = pick([0, 1, 2].filter((l) => l !== cur));
-      }
-      this.roofLastFarZ = padEnd - 6 - (n - 1) * step - 9;
+    this.addRoofFloor(nearZ, deck);
+    const zone = { near: nearZ, far: nearZ - deck };
+
+    if (block.id === "skyway") {
+      // провал без крыши: дальше ведут только дроны-баржи
+      this.roofSkyway(zone);
       return;
     }
 
-    if (kind === "gap") {
-      // разрыв между зданиями: короткий кусок крыши, потом пустота
-      const len = rand(15, 19);
-      this.addRoofFloor(nearZ, len);
-      const edge = this.roofLastFarZ;
-      const gap = rand(10, 16);
-      this.roofLastFarZ = edge - gap;
-      if (chance(0.35)) this.addObstacle("vent", pick([lane, laneB]), nearZ - 6);
-      // монеты рисуют дугу прыжка через провал
-      for (let i = 0; i < 7; i++) {
-        const k = i / 6;
-        this.addCoin(lane, edge + 3 - (gap + 5) * k, 1.1 + Math.sin(k * Math.PI) * 1.15);
-      }
+    const freeLane = randInt(0, 2);
+    if (block.id === "fire") {
+      this.roofFire(zone, freeLane, block.rows);
+      this.roofGuideCoins(zone, freeLane);
+    } else if (block.id !== "chasm") {
+      this.roofRows(zone, block.id, freeLane, block.rows);
+      this.roofGuideCoins(zone, freeLane);
+    }
+    // у «chasm» разбег перед провалом остаётся пустым: прыжок через разрыв
+    // не должен превращаться в двойной прыжок «через короб и сразу в провал»
+
+    this.roofLastFarZ = zone.far - gap;
+    if (gap > 0) this.roofGapCoins(zone.far, gap, freeLane);
+  }
+
+  /** Один объект блока. Полицейский дрон сам выбирает высоту: низкий
+   *  перепрыгивают, под высоким проскальзывают. */
+  roofObstacle(kind, lane, z) {
+    if (kind === "police") {
+      this.addObstacle("policeDrone", lane, z, { mode: chance(0.5) ? "low" : "high" });
       return;
     }
+    this.addObstacle(kind, lane, z);
+  }
 
-    // остальные варианты — сплошная площадка
-    const len = kind === "fire" ? rand(28, 34) : rand(20, 27);
-    this.addRoofFloor(nearZ, len);
-    const base = nearZ - rand(5, 7);
-    // препятствие не должно висеть над провалом: ставим только то, что
-    // гарантированно попадает на площадку
-    const inside = (z) => z > nearZ - len + 3;
+  /**
+   * Ряды препятствий внутри площадки: равномерно, один ряд на 10–14 м.
+   * В ряду занято 1–2 полосы, поэтому одна полоса всегда свободна.
+   */
+  roofRows(zone, kind, freeLane, rows) {
+    const count = randInt(rows[0], rows[1]);
+    if (count <= 0) return;
 
-    if (kind === "vents") {
-      const maxRows = Math.max(1, Math.floor((len - 8) / 9));
-      const rows = randInt(1, maxRows);
-      let cur = lane;
-      for (let i = 0; i < rows; i++) {
-        const z = base - i * 9;
-        this.addObstacle("vent", cur, z);
-        if (chance(0.6)) {
-          this.addObstacle("vent", pick([0, 1, 2].filter((l) => l !== cur)), z - rand(0.5, 2));
-        }
-        this.addCoinArc(cur, z, 5, 2.0, 1.1);
-        cur = pick([0, 1, 2].filter((l) => l !== cur));
+    const span = zone.near - zone.far;
+    const blocked = [0, 1, 2].filter((lane) => lane !== freeLane);
+    const step = count > 1 ? Math.max(ROOF_ROW_STEP, (span - 14) / (count - 1)) : ROOF_ROW_STEP;
+
+    for (let i = 0; i < count; i++) {
+      const z = zone.near - 7 - i * step;
+      // полоса меняется от ряда к ряду — рисунок не повторяется
+      this.roofObstacle(kind, blocked[i % blocked.length], z);
+      // иногда ряд занимает и вторую полосу: свободной остаётся ровно одна
+      if (chance(0.4)) {
+        this.roofObstacle(kind, blocked[(i + 1) % blocked.length], z - 1.6);
       }
-      this.addCoinLine(laneC, nearZ - len + 4, 4, 2.2);
-    } else if (kind === "laundry") {
-      const rows = chance(0.4) && len >= 24 ? 2 : 1;
-      let cur = lane;
-      for (let i = 0; i < rows; i++) {
-        const z = base - i * 11;
-        this.addObstacle("laundry", cur, z);
-        if (chance(0.5)) {
-          this.addObstacle("laundry", pick([0, 1, 2].filter((l) => l !== cur)), z - rand(1, 3));
-        }
-        this.addCoinLine(cur, z + 2, 4, 2.1, 0.62);
-        cur = pick([0, 1, 2].filter((l) => l !== cur));
-      }
-      const extra = nearZ - len + 4;
-      if (chance(0.35) && inside(extra)) this.addObstacle("vent", laneC, extra);
-    } else if (kind === "policeDrones") {
-      const maxRows = Math.max(1, Math.floor((len - 10) / 12));
-      const rows = randInt(1, maxRows + 1);
-      let cur = lane;
-      for (let i = 0; i < rows; i++) {
-        const z = base - i * 12;
-        if (!inside(z)) break;
-        // каждый дрон — отдельный выбор: перепрыгнуть или проскользнуть
-        this.addObstacle("policeDrone", cur, z, { mode: chance(0.5) ? "low" : "high" });
-        if (i === 0 && chance(0.4)) {
-          this.addObstacle("policeDrone", pick([0, 1, 2].filter((l) => l !== cur)), z - rand(1, 3), {
-            mode: chance(0.5) ? "low" : "high",
-          });
-        }
-        cur = pick([0, 1, 2].filter((l) => l !== cur));
-      }
-      this.addCoinLine(laneC, nearZ - len + 4, 5, 2.2);
-    } else if (kind === "fire") {
-      // полицейская стрельба с крыш: боковые турели плюс обычные препятствия
-      if (this.onPoliceSiren) this.onPoliceSiren();
-      [-1, 1].forEach((side, i) => {
-        const s = this.addObstacle("shooter", 1, base - i * 13);
-        s.x = side * 5.4;
-        s.group.position.x = s.x;
-      });
-      const rows = randInt(2, 3);
-      let cur = lane;
-      for (let i = 0; i < rows; i++) {
-        const z = base - 4 - i * 10;
-        if (!inside(z)) break;
-        this.addObstacle(chance(0.5) ? "vent" : "laundry", cur, z);
-        cur = pick([0, 1, 2].filter((l) => l !== cur));
-      }
-      this.addCoinLine(laneC, nearZ - len + 5, 6, 2.2, 0.95);
-    } else {
-      this.addCoinLine(lane, nearZ - 6, 6, 2.2);
-      const extraZ = base - rand(3, 8);
-      if (chance(0.4) && inside(extraZ)) this.addObstacle("vent", pick([laneB, laneC]), extraZ);
+    }
+  }
+
+  /** Линия монет по свободной полосе — она проходима без прыжков и подкатов. */
+  roofGuideCoins(zone, lane) {
+    const count = Math.floor((zone.near - zone.far - 14) / 7) + 1;
+    this.addCoinLine(lane, zone.near - 6, Math.max(2, count), 7, 2.15);
+  }
+
+  /** Блок с полицейской стрельбой: турели по краям крыши и обычные ряды. */
+  roofFire(zone, freeLane, rows) {
+    if (this.onPoliceSiren) this.onPoliceSiren();
+    const span = zone.near - zone.far;
+    [-1, 1].forEach((side) => {
+      const turret = this.addObstacle("shooter", 1, zone.near - rand(9, span - 8));
+      turret.x = side * 5.35;
+      turret.group.position.x = turret.x;
+    });
+    this.roofRows(zone, chance(0.5) ? "vent" : "laundry", freeLane, rows);
+  }
+
+  /**
+   * Блок без крыши: короткий разгон и провал, через который ведут
+   * гражданские дроны-баржи. Промахнулся мимо баржи — падаешь.
+   */
+  roofSkyway(zone) {
+    const count = randInt(4, 5);
+    const step = 9;
+    let lane = randInt(0, 2);
+    let far = zone.far;
+
+    // чипы на разгоне ведут в полосу первой баржи
+    this.addCoinLine(lane, zone.near - 6, 2, 6, 2.15);
+
+    for (let i = 0; i < count; i++) {
+      const z = zone.far - 7 - i * step;
+      this.addObstacle("civdrone", lane, z);
+      this.addCoin(lane, z, 1.4);
+      far = z;
+      // часть прыжков остаётся в той же полосе: смена линий на узких
+      // баржах иначе превращает секцию в лотерею
+      if (chance(0.45)) lane = pick([0, 1, 2].filter((l) => l !== lane));
+    }
+    // следующая площадка начинается через 10 м после последней баржи
+    this.roofLastFarZ = far - 10;
+  }
+
+  /** Дуга монет над разрывом: подсказывает разбег и дальность прыжка. */
+  roofGapCoins(edgeZ, gap, lane) {
+    const span = gap + 9;
+    for (let i = 0; i <= 6; i++) {
+      const t = i / 6;
+      this.addCoin(lane, edgeZ + 2 - span * t, 1.1 + Math.sin(t * Math.PI) * 1.2);
     }
   }
 
@@ -906,9 +930,10 @@ export class World {
       this.refreshPowerupTimers();
     }
     const onStreet = !this.sewerMode && !this.roofMode;
-    this.city.group.visible = !this.sewerMode;
-    // город уходит вниз: забег ощущается крышами, а не новой улицей
-    this.city.group.position.y = this.roofMode ? -16 : 0;
+    // на крышах и в канализации города по бокам нет: остаются только трасса
+    // и небо — никаких домов, плывущих рядом с площадками
+    this.city.group.visible = onStreet;
+    this.city.group.position.y = 0;
     this.streetFloor.visible = onStreet;
     this.sewerGroup.visible = this.sewerMode;
     this.dashes.visible = onStreet;
@@ -1210,9 +1235,8 @@ export class World {
       this.nextSpawn = this.distance + 60;
     }
     const onStreet = !enabled && !this.roofMode;
-    this.city.group.visible = !enabled;
-    // город уходит вниз на время забега по крышам: так чувствуется высота
-    this.city.group.position.y = this.roofMode ? -16 : 0;
+    this.city.group.visible = onStreet;
+    this.city.group.position.y = 0;
     this.streetFloor.visible = onStreet;
     this.sewerGroup.visible = enabled;
     this.dashes.visible = onStreet;
@@ -2288,8 +2312,10 @@ export class World {
         const rail = box(this.mats.roofParapet, 0.3, 0.55, len, side * 5.65, 0.32, 0);
         rail.castShadow = false;
         group.add(rail);
+        // оба края светятся одним цветом (бирюза = «смотри, куда бежишь»),
+        // маджента на крышах остаётся только подсказкой «проскользнуть»
         const neon = box(
-          side > 0 ? this.mats.roofEdge : this.mats.roofEdgePink,
+          this.mats.roofEdge,
           0.09,
           0.07,
           len - 0.4,
@@ -2307,28 +2333,13 @@ export class World {
         group.add(lip);
       });
 
-      if (len >= 20) {
-        // декоративные коробки вентиляции по краям — не мешают бегуну
-        for (let i = 0; i < 2; i++) {
-          const ac = box(
-            this.mats.roofVent,
-            rand(1.0, 1.6),
-            rand(0.5, 0.9),
-            rand(1.0, 1.8),
-            (i === 0 ? -1 : 1) * rand(4.4, 5.1),
-            0.3,
-            rand(-len / 2 + 3, len / 2 - 3)
-          );
+      if (len >= 10) {
+        // пара низких коробок у самого парапета — декорация вне полос бега
+        [-1, 1].forEach((side) => {
+          const ac = box(this.mats.roofVent, 1.1, 0.32, 1.0, side * 4.95, 0.16, -len / 2 + 3.2);
           ac.castShadow = false;
           group.add(ac);
-        }
-        const mastX = (chance(0.5) ? -1 : 1) * rand(4.3, 5.2);
-        const mast = box(this.mats.roofParapet, 0.08, 2.2, 0.08, mastX, 1.6, rand(-len / 2 + 2, len / 2 - 2));
-        mast.castShadow = false;
-        group.add(mast);
-        const lamp = new THREE.Mesh(this.geo.lamp, this.mats.red);
-        lamp.position.set(mastX, 2.75, mast.position.z);
-        group.add(lamp);
+        });
       }
 
       o.top = 0;
@@ -2420,13 +2431,20 @@ export class World {
       const blueGlow = glowSprite(0x3d7bff, 1.3, 0.5);
       blueGlow.position.set(0.95, bodyY + 0.05, 0.5);
       group.add(redGlow, blueGlow);
-      if (!high) {
-        const beam = new THREE.Mesh(this.geo.plane, this.mats.screen);
-        beam.rotation.x = -Math.PI / 2.4;
-        beam.scale.set(1.5, 2.4, 1);
-        beam.position.set(0, bodyY - 1.2, -0.6);
-        group.add(beam);
-      }
+      // подсказка действия на стороне игрока: бирюза — перепрыгнуть,
+      // маджента — проскользнуть (тот же цветовой язык, что у вентиляции
+      // и белья)
+      const cue = box(
+        high ? this.mats.roofEdgePink : this.mats.roofVentGlow,
+        1.75,
+        0.1,
+        0.08,
+        0,
+        high ? bodyY - 0.42 : bodyY + 0.3,
+        0.55
+      );
+      cue.castShadow = false;
+      group.add(cue);
 
       o.top = high ? 3.3 : 0.95;
       o.bottom = high ? 1.5 : -6;
@@ -2775,11 +2793,13 @@ export class World {
       if (pzMax <= ozMin || pzMin >= ozMax) continue;
 
       if (o.platform) {
-        // landing zone with tolerance; `fall` covers fast dives and frame skips
-        const clear = o.top - 0.14;
+        // Площадка принимает игрока, если ноги оказались рядом с её верхом.
+        // Полоса 0.85 м закрывает два случая: быстрое «вниз» для приземления
+        // (кадр проскакивает верх площадки) и подлёт к дрону снизу — касание
+        // ногами больше не считается ударом о борт.
         const canLand =
-          player.y >= clear ||
-          (fall > 0 && player.y + fall >= clear && player.y >= o.top - 0.5);
+          player.y >= o.top - 0.85 ||
+          (fall > 0 && player.y + fall >= o.top - 0.2);
         if (canLand) {
           if (o.top > support) support = o.top;
         } else if (pyMax > o.bottom) {

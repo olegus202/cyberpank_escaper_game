@@ -6,7 +6,7 @@ import { buildSky } from "../graphics/sky.js";
 import { PoliceChase } from "../graphics/police.js";
 import { NukeStrike } from "../graphics/nuke.js";
 import { findSkin, applySkin } from "../graphics/skins.js";
-import { glowSprite } from "../graphics/textures.js";
+import { glowSprite, buildingTexture } from "../graphics/textures.js";
 import { clamp, damp, rand } from "../core/utils.js";
 
 const START_SPEED = 15;
@@ -122,6 +122,7 @@ export class GameScene {
     this.buildManhole();
     this.buildCeilingHatch();
     this.buildRoofDoor();
+    this.buildRoofShed();
     this.buildWrapCloth();
 
     this.player = {
@@ -266,9 +267,10 @@ export class GameScene {
 
   /* ---------------------------------------------------------------- */
   /**
-   * Дверь в здание — портал на крыши. Тот же объект играет роль и уличного
-   * входа, и дверного проёма на самой крыше: фасад с неоновой рамкой
-   * одинаково читается с обеих сторон.
+   * Портал на крыши со стороны улицы: многоэтажный дом во всю ширину
+   * дороги (как соседние здания) с подсвеченным входом внизу. Дом
+   * приезжает из тумана и останавливается перед бегуном — вбежав в
+   * дверь, игрок оказывается на крышах.
    */
   buildRoofDoor() {
     const group = new THREE.Group();
@@ -276,14 +278,34 @@ export class GameScene {
     this.buildingDoor = group;
     this.scene.add(group);
 
-    const metal = new THREE.MeshStandardMaterial({
-      color: 0x171d2b,
-      metalness: 0.82,
-      roughness: 0.4,
+    const W = 13.4; // от бордюра до бордюра: дорога и оба тротуара
+    const H = 30; // многоэтажка, как дома по бокам улицы
+    const D = 3.2;
+
+    // фасад с окнами — та же процедурная текстура, что у боковых зданий
+    const tex = buildingTexture(Math.floor(rand(0, 5)), W, H);
+    const facadeMat = new THREE.MeshStandardMaterial({
+      color: 0x0a0b16,
+      map: tex,
+      emissive: 0xffffff,
+      emissiveMap: tex,
+      emissiveIntensity: 0.68,
+      roughness: 0.58,
+      metalness: 0.42,
     });
-    const facade = new THREE.Mesh(new THREE.BoxGeometry(4.6, 5.4, 0.9), metal);
-    facade.position.set(0, 2.7, -0.6);
+    const facade = new THREE.Mesh(new THREE.BoxGeometry(W, H, D), facadeMat);
+    facade.position.set(0, H / 2, -D / 2);
+    facade.castShadow = false;
+    facade.receiveShadow = false;
     group.add(facade);
+
+    // тёмный проём: бегун вбегает в него, а не в плоскую стену
+    const recess = new THREE.Mesh(
+      new THREE.BoxGeometry(3.5, 4.1, 0.5),
+      new THREE.MeshBasicMaterial({ color: 0x03040a })
+    );
+    recess.position.set(0, 2.05, 0.15);
+    group.add(recess);
 
     const frameMat = new THREE.MeshStandardMaterial({
       color: 0x021014,
@@ -291,18 +313,18 @@ export class GameScene {
       emissiveIntensity: 2.2,
       toneMapped: false,
     });
-    const lintel = new THREE.Mesh(new THREE.BoxGeometry(4.9, 0.26, 1.05), frameMat);
-    lintel.position.set(0, 3.62, -0.42);
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.3, 0.55), frameMat);
+    lintel.position.set(0, 4.12, 0.2);
     group.add(lintel);
     [-1, 1].forEach((side) => {
-      const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.16, 3.4, 0.16), frameMat);
-      jamb.position.set(side * 1.18, 1.7, -0.02);
+      const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.2, 4.1, 0.2), frameMat);
+      jamb.position.set(side * 1.85, 2.05, 0.35);
       group.add(jamb);
     });
 
     // светящийся проём + створки, которые расходятся при входе
     const light = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.15, 3.3),
+      new THREE.PlaneGeometry(3.1, 3.8),
       new THREE.MeshBasicMaterial({
         color: 0x4df3ff,
         transparent: true,
@@ -312,7 +334,7 @@ export class GameScene {
         toneMapped: false,
       })
     );
-    light.position.set(0, 1.68, 0.06);
+    light.position.set(0, 1.95, 0.38);
     group.add(light);
     this.doorLight = light;
 
@@ -323,16 +345,33 @@ export class GameScene {
     });
     this.doorPanels = [];
     [-1, 1].forEach((side) => {
-      const panel = new THREE.Mesh(new THREE.BoxGeometry(1.02, 3.3, 0.08), panelMat);
-      panel.position.set(side * 0.53, 1.68, 0.02);
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(1.55, 3.8, 0.1), panelMat);
+      panel.position.set(side * 0.79, 1.95, 0.42);
       group.add(panel);
-      this.doorPanels.push({ mesh: panel, side, base: side * 0.53 });
+      this.doorPanels.push({ mesh: panel, side, base: side * 0.79 });
     });
 
-    const glow = glowSprite(0x4df3ff, 3.4, 0.5);
-    glow.position.set(0, 1.8, 0.15);
+    const glow = glowSprite(0x4df3ff, 5.0, 0.5);
+    glow.position.set(0, 2.0, 0.6);
     group.add(glow);
     this.doorGlow = glow;
+
+    // неоновые рёбра по краям фасада и полоса над входом
+    [-1, 1].forEach((side) => {
+      const railMat = new THREE.MeshStandardMaterial({
+        color: 0x021014,
+        emissive: side > 0 ? 0x4df3ff : 0xff2e88,
+        emissiveIntensity: 1.8,
+        toneMapped: false,
+      });
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.12, H * 0.6, 0.12), railMat);
+      rail.position.set(side * (W / 2 - 0.35), H * 0.42, 0.06);
+      group.add(rail);
+
+      const base = new THREE.Mesh(new THREE.BoxGeometry(W / 2 - 0.2, 0.14, 0.1), railMat);
+      base.position.set(side * (W / 4 + 0.1), 0.12, 0.06);
+      group.add(base);
+    });
 
     group.position.set(0, 0, -6);
   }
@@ -343,6 +382,115 @@ export class GameScene {
       p.mesh.position.x = p.base + p.side * k * 0.9;
     }
     if (this.doorLight) this.doorLight.material.opacity = 0.3 + k * 0.5;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /**
+   * Маленький «сарай» на крыше — лестничная клетка. Из него бегун
+   * выбегает на площадки и в него же забегает, чтобы спуститься на
+   * улицу. Поэтому дверь и рамка светятся тем же неоном, что и портал.
+   */
+  buildRoofShed() {
+    const group = new THREE.Group();
+    group.visible = false;
+    this.roofShed = group;
+    this.scene.add(group);
+
+    const W = 4.4;
+    const H = 2.9;
+    const D = 2.8;
+
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: 0x141826,
+      roughness: 0.66,
+      metalness: 0.32,
+    });
+    const body = new THREE.Mesh(new THREE.BoxGeometry(W, H, D), wallMat);
+    body.position.set(0, H / 2, -D / 2);
+    body.castShadow = false;
+    body.receiveShadow = false;
+    group.add(body);
+
+    // плоская крыша с бортиком, труба и красный маячок
+    const capMat = new THREE.MeshStandardMaterial({
+      color: 0x0c0e18,
+      roughness: 0.8,
+      metalness: 0.25,
+    });
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(W + 0.3, 0.16, D + 0.3), capMat);
+    cap.position.set(0, H + 0.08, -D / 2);
+    group.add(cap);
+    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.7, 8), wallMat);
+    pipe.position.set(W / 2 - 0.9, H + 0.45, -D + 0.7);
+    group.add(pipe);
+    const lamp = glowSprite(0xff3040, 1.0, 0.6);
+    lamp.position.set(W / 2 - 0.9, H + 0.85, -D + 0.7);
+    group.add(lamp);
+
+    // тёмный проём и подсвеченная рамка
+    const recess = new THREE.Mesh(
+      new THREE.BoxGeometry(2.3, 2.4, 0.35),
+      new THREE.MeshBasicMaterial({ color: 0x03040a })
+    );
+    recess.position.set(0, 1.2, 0.08);
+    group.add(recess);
+
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: 0x021014,
+      emissive: 0x4df3ff,
+      emissiveIntensity: 2.0,
+      toneMapped: false,
+    });
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.2, 0.3), frameMat);
+    lintel.position.set(0, 2.42, 0.16);
+    group.add(lintel);
+    [-1, 1].forEach((side) => {
+      const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.4, 0.14), frameMat);
+      jamb.position.set(side * 1.22, 1.2, 0.16);
+      group.add(jamb);
+    });
+
+    const light = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.0, 2.2),
+      new THREE.MeshBasicMaterial({
+        color: 0x4df3ff,
+        transparent: true,
+        opacity: 0.32,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    light.position.set(0, 1.12, 0.2);
+    group.add(light);
+    this.shedLight = light;
+
+    const panelMat = new THREE.MeshStandardMaterial({
+      color: 0x101625,
+      metalness: 0.85,
+      roughness: 0.35,
+    });
+    this.shedPanels = [];
+    [-1, 1].forEach((side) => {
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(1.02, 2.2, 0.08), panelMat);
+      panel.position.set(side * 0.53, 1.12, 0.24);
+      group.add(panel);
+      this.shedPanels.push({ mesh: panel, side, base: side * 0.53 });
+    });
+
+    const glow = glowSprite(0x4df3ff, 2.8, 0.45);
+    glow.position.set(0, 1.2, 0.35);
+    group.add(glow);
+
+    group.position.set(0, 0, -6);
+  }
+
+  /** Дверь сарая: 0 — закрыта, 1 — створки разошлись. */
+  setShedOpen(k) {
+    for (const p of this.shedPanels) {
+      p.mesh.position.x = p.base + p.side * k * 0.85;
+    }
+    if (this.shedLight) this.shedLight.material.opacity = 0.3 + k * 0.5;
   }
 
   /* ---------------------------------------------------------------- */
@@ -418,6 +566,7 @@ export class GameScene {
     this.exitLadder.visible = false;
     // портал на крыши и ткань-«концовку» тоже прячем до следующего раза
     this.buildingDoor.visible = false;
+    this.roofShed.visible = false;
     this.wrapCloth.visible = false;
     this.wrapCloth.userData.rings.forEach((ring, i) => {
       ring.scale.set(1, 1, 1);
@@ -741,6 +890,7 @@ export class GameScene {
     const obj = kind === "roof" ? this.buildingDoor : this.manhole;
     const other = kind === "roof" ? this.manhole : this.buildingDoor;
     other.visible = false;
+    this.roofShed.visible = false;
     obj.visible = true;
     obj.position.set(0, 0, this.portal.z);
     if (kind === "sewer") this.manholeLid.rotation.x = -Math.PI / 2;
@@ -776,6 +926,7 @@ export class GameScene {
     this.ceilingHatch.visible = false;
     this.exitLadder.visible = false;
     this.buildingDoor.visible = false;
+    this.roofShed.visible = false;
     this.rain.setEnabled(false);
     // под землёй буста прыжка нет: он там ни на что не влияет, а его таймер
     // во время катсцены всё равно не тикает — снимаем сразу
@@ -817,6 +968,7 @@ export class GameScene {
     this.exitLadder.visible = false;
     this.buildingDoor.visible = true;
     this.buildingDoor.position.set(0, 0, PORTAL_TRIGGER_Z);
+    this.roofShed.visible = false;
     this.setDoorOpen(0);
     this.app.onRoofStart();
   }
@@ -1094,8 +1246,11 @@ export class GameScene {
         p.sliding = 0;
         p.grounded = true;
         p.support = 0;
-        this.buildingDoor.position.set(0, 0, PORTAL_TRIGGER_Z);
-        this.setDoorOpen(1);
+        // на крыше игрок выбегает уже из маленького сарая, а не из дома
+        this.buildingDoor.visible = false;
+        this.roofShed.visible = true;
+        this.roofShed.position.set(0, 0, PORTAL_TRIGGER_Z);
+        this.setShedOpen(1);
         this.runner.group.position.set(0, 0, PORTAL_TRIGGER_Z);
         this.app.audio.sfx("siren");
       }
@@ -1112,11 +1267,12 @@ export class GameScene {
       this.runner.group.position.set(0, 0, PORTAL_TRIGGER_Z * (1 - ease(k)));
       this.runner.group.rotation.set(0, 0, 0);
       this.runner.contactShadow.material.opacity = 0.2 + 0.3 * ease(k);
-      this.setDoorOpen(1 - k);
+      // дверь сарая закрывается за спиной бегуна
+      this.setShedOpen(1 - k);
 
       if (this.locationT >= ROOF_ON_DURATION) {
         this.phase = "running";
-        this.buildingDoor.visible = false;
+        this.roofShed.visible = false;
         this.runner.group.position.set(this.player.x, 0, 0);
         this.runner.contactShadow.material.opacity = 0.5;
       }
@@ -1132,9 +1288,11 @@ export class GameScene {
       const moveK = ease(clamp(k / 0.75, 0, 1));
       const openK = ease(clamp((k - 0.15) / 0.45, 0, 1));
 
-      this.buildingDoor.visible = true;
-      this.buildingDoor.position.set(0, 0, PORTAL_TRIGGER_Z);
-      this.setDoorOpen(openK);
+      // выход с крыш: бегун забегает в сарай на крыше, а на улице
+      // выбегает уже из подъезда большого дома
+      this.roofShed.visible = true;
+      this.roofShed.position.set(0, 0, PORTAL_TRIGGER_Z);
+      this.setShedOpen(openK);
       this.runner.update(dt, "run", this.speed);
       this.runner.group.position.set(0, 0, PORTAL_TRIGGER_Z * moveK);
       this.runner.group.rotation.set(0, 0, 0);
@@ -1155,6 +1313,8 @@ export class GameScene {
         p.sliding = 0;
         p.grounded = true;
         p.support = 0;
+        this.roofShed.visible = false;
+        this.buildingDoor.visible = true;
         this.buildingDoor.position.set(0, 0, PORTAL_TRIGGER_Z);
         this.setDoorOpen(1);
         this.runner.group.position.set(0, 0, PORTAL_TRIGGER_Z);
@@ -1343,7 +1503,10 @@ export class GameScene {
     }
 
     if (p.y <= q.support + 0.001) {
-      if (p.vy <= 0.001) {
+      // если поверхность оказалась выше ног (бегун подлетает к дрону
+      // снизу), встаём на неё сразу, не дожидаясь верхней точки прыжка
+      const underSurface = q.support > p.y + 0.02;
+      if (p.vy <= 0.001 || underSurface) {
         if (!p.grounded && p.vy < -4.5) this.app.audio.sfx("land");
         p.y = q.support;
         p.vy = 0;
