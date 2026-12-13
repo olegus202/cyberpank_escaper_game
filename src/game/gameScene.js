@@ -38,6 +38,10 @@ const WRAP_DURATION = 1.7;
 // портал едет вместе с миром от линии спавна до точки входа
 const PORTAL_SPAWN_Z = -165;
 const PORTAL_TRIGGER_Z = -6;
+// выходы из мини-локаций появляются заранее: сарай на крыше подъезжает
+// вместе с миром из тумана, люк в потолке подсвечивается за SEWER_EXIT_LEAD
+// очков до конца — игрок видит, куда бежит, а не «дверь из ниоткуда»
+const SEWER_EXIT_LEAD = 70;
 const NUKE_AFTERMATH = 1.55;
 
 export class GameScene {
@@ -185,28 +189,52 @@ export class GameScene {
     this.scene.add(group);
 
     const metal = new THREE.MeshStandardMaterial({
-      color: 0x1b222d,
-      metalness: 0.82,
-      roughness: 0.46,
+      color: 0x39465c,
+      metalness: 0.66,
+      roughness: 0.4,
+      emissive: 0x0b2c3a,
+      emissiveIntensity: 0.55,
     });
     const rim = new THREE.Mesh(new THREE.TorusGeometry(1.05, 0.09, 10, 32), metal);
     rim.rotation.x = -Math.PI / 2;
     rim.position.y = 0.055;
     group.add(rim);
 
+    // Чёрный диск — это сам колодец. Пока люк закрыт, он спрятан: иначе
+    // на дистанции он просвечивает сквозь крышку и выглядит дырой в асфальте.
     const hole = new THREE.Mesh(
       new THREE.CircleGeometry(0.96, 32),
       new THREE.MeshBasicMaterial({ color: 0x02040a })
     );
     hole.rotation.x = -Math.PI / 2;
     hole.position.y = 0.02;
+    hole.visible = false;
     group.add(hole);
+    this.manholeHole = hole;
 
-    const lid = new THREE.Mesh(new THREE.CircleGeometry(0.92, 32), metal);
+    const lid = new THREE.Mesh(new THREE.CircleGeometry(0.99, 40), metal);
     lid.rotation.x = -Math.PI / 2;
     lid.position.y = 0.075;
     group.add(lid);
     this.manholeLid = lid;
+
+    // мягкое неоновое кольцо вокруг люка: портал видно издалека и он не
+    // читается как чёрная дыра посреди дороги
+    const halo = new THREE.Mesh(
+      new THREE.RingGeometry(1.1, 1.36, 40),
+      new THREE.MeshBasicMaterial({
+        color: 0x4df3ff,
+        transparent: true,
+        opacity: 0.4,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    halo.rotation.x = -Math.PI / 2;
+    halo.position.y = 0.03;
+    group.add(halo);
+    this.manholeHalo = halo;
 
     // small hazard bolts around the lid
     for (let i = 0; i < 8; i++) {
@@ -263,6 +291,13 @@ export class GameScene {
     ladder.position.set(0, 0, -6);
     this.exitLadder = ladder;
     this.scene.add(ladder);
+
+    // подсветка проёма: выход видно заранее, а не «дырка в потолке»
+    const glow = glowSprite(0x4df3ff, 2.6, 0.4);
+    glow.position.set(0, 4.02, -6);
+    this.ceilingHatchGlow = glow;
+    this.scene.add(glow);
+    glow.visible = false;
   }
 
   /* ---------------------------------------------------------------- */
@@ -546,6 +581,8 @@ export class GameScene {
     this.locationExiting = false;
     this.locationEndScore = 0;
     this.locationT = 0;
+    // сарай-выход на крышах: стартует далеко и подъезжает вместе с миром
+    this.roofExitZ = 0;
     this.portal = null;
     this.wrapT = 0;
     // каждый забег начинается заново: счётчик переходов тоже обнуляется
@@ -562,11 +599,14 @@ export class GameScene {
     this.police.stop();
     this.manhole.visible = false;
     this.manholeLid.rotation.x = -Math.PI / 2;
+    this.manholeHole.visible = false;
     this.ceilingHatch.visible = false;
     this.exitLadder.visible = false;
+    this.ceilingHatchGlow.visible = false;
     // портал на крыши и ткань-«концовку» тоже прячем до следующего раза
     this.buildingDoor.visible = false;
     this.roofShed.visible = false;
+    this.roofShed.rotation.y = 0;
     this.wrapCloth.visible = false;
     this.wrapCloth.userData.rings.forEach((ring, i) => {
       ring.scale.set(1, 1, 1);
@@ -715,6 +755,19 @@ export class GameScene {
       coins,
       speed: this.speed,
     };
+  }
+
+  /**
+   * Админская ручка «текущие очки» (для проверки событий на 5000/6000/10000).
+   * Счёт = пройденная дистанция + монеты×10, поэтому подгоняем дистанцию:
+   * собранные монеты остаются честными, а порог события срабатывает сразу.
+   */
+  setAdminScore(value) {
+    const target = Math.max(0, Math.floor(Number(value) || 0));
+    const coins = this.world.coinsCollected || 0;
+    this.world.distance = Math.max(0, target - coins * 10);
+    this.app.resetHudCache();
+    return this.getStats();
   }
 
   /* ---------------------------------------------------------------- */
@@ -893,8 +946,12 @@ export class GameScene {
     this.roofShed.visible = false;
     obj.visible = true;
     obj.position.set(0, 0, this.portal.z);
-    if (kind === "sewer") this.manholeLid.rotation.x = -Math.PI / 2;
-    else this.setDoorOpen(0);
+    if (kind === "sewer") {
+      this.manholeLid.rotation.x = -Math.PI / 2;
+      this.manholeHole.visible = false;
+    } else {
+      this.setDoorOpen(0);
+    }
     this.app.onLocationIncoming(kind);
   }
 
@@ -923,8 +980,10 @@ export class GameScene {
     this.manhole.visible = true;
     this.manhole.position.set(0, 0, PORTAL_TRIGGER_Z);
     this.manholeLid.rotation.x = -Math.PI / 2;
+    this.manholeHole.visible = false;
     this.ceilingHatch.visible = false;
     this.exitLadder.visible = false;
+    this.ceilingHatchGlow.visible = false;
     this.buildingDoor.visible = false;
     this.roofShed.visible = false;
     this.rain.setEnabled(false);
@@ -943,6 +1002,7 @@ export class GameScene {
     this.world.clearAhead(-110, 14);
     this.manhole.visible = false;
     this.ceilingHatch.visible = true;
+    this.ceilingHatchGlow.visible = true;
     this.exitLadder.visible = true;
     // the ceiling only gets its opening now: for the whole tunnel run before
     // this it would just look like a hole in the concrete
@@ -980,6 +1040,10 @@ export class GameScene {
     this.phase = "roofDown";
     // препятствия впереди убираем, но площадку под ногами не трогаем
     this.world.clearAhead(-110, 14, true);
+    // сарай уже подъехал к бегуну; створки открыты, без анимации
+    this.roofShed.visible = true;
+    this.roofShed.position.set(0, 0, PORTAL_TRIGGER_Z);
+    this.setShedOpen(1);
     this.app.onRoofEnd();
   }
 
@@ -1124,14 +1188,31 @@ export class GameScene {
           stats.score >= this.nextTransitionAt
         ) {
           this.spawnLocationPortal();
-        } else if (
-          this.locationActive &&
-          !this.locationExiting &&
-          stats.score >= this.locationEndScore
-        ) {
-          this.locationExiting = true;
-          if (this.locationKind === "roof") this.startRoofExit();
-          else this.startSewerExit();
+        } else if (this.locationActive && !this.locationExiting && this.locationKind) {
+          const remaining = this.locationEndScore - stats.score;
+          if (this.locationKind === "roof") {
+            // сарай-выход — часть мира: едет с той же скоростью, что и крыша,
+            // поэтому не «скользит» по площадке и выезжает из тумана заранее
+            this.roofExitZ += this.speed * dt;
+            this.roofShed.visible = true;
+            this.roofShed.rotation.y = 0;
+            this.setShedOpen(1);
+            this.roofShed.position.set(0, 0, this.roofExitZ);
+            if (this.roofExitZ >= PORTAL_TRIGGER_Z) {
+              this.locationExiting = true;
+              this.startRoofExit();
+            }
+          } else {
+            if (remaining <= SEWER_EXIT_LEAD) {
+              // люк в потолке зажигается заранее, лестница — только на подъёме
+              this.ceilingHatch.visible = true;
+              this.ceilingHatchGlow.visible = true;
+            }
+            if (remaining <= Math.abs(PORTAL_TRIGGER_Z)) {
+              this.locationExiting = true;
+              this.startSewerExit();
+            }
+          }
         } else if (
           this.policeReturnPending &&
           !this.policeActive &&
@@ -1147,7 +1228,9 @@ export class GameScene {
       this.police.update(dt, this.player, false);
     } else if (this.phase === "sewerIn") {
       this.sewerT += dt;
-      this.speed = damp(this.speed, 0, 4, dt);
+      // мир тормозим быстро: люк закреплён на месте, и асфальт не должен
+      // «уезжать» из-под него, пока бегун спускается
+      this.speed = damp(this.speed, 0, 12, dt);
       this.world.update(dt, this.speed, this.player);
 
       const k = clamp(this.sewerT / SEWER_IN_DURATION, 0, 1);
@@ -1157,6 +1240,8 @@ export class GameScene {
 
       this.runner.update(dt, dropK > 0 ? "jump" : "run", 0);
       this.manholeLid.rotation.x = -Math.PI / 2 - ease(clamp(k / 0.3, 0, 1)) * 1.15;
+      // колодец «раскрывается» только когда створка реально поехала
+      this.manholeHole.visible = k > 0.02;
       this.runner.group.position.set(0, -1.75 * dropK, -6 * moveK);
       this.runner.group.rotation.set(0, 0, 0);
       this.runner.contactShadow.material.opacity = 0.5 * (1 - dropK);
@@ -1178,7 +1263,7 @@ export class GameScene {
       }
     } else if (this.phase === "sewerOut") {
       this.sewerT += dt;
-      this.speed = damp(this.speed, 0, 4, dt);
+      this.speed = damp(this.speed, 0, 12, dt);
       this.world.update(dt, this.speed, this.player);
 
       const k = clamp(this.sewerT / SEWER_OUT_DURATION, 0, 1);
@@ -1204,6 +1289,7 @@ export class GameScene {
         this.phase = "running";
         this.ceilingHatch.visible = false;
         this.exitLadder.visible = false;
+        this.ceilingHatchGlow.visible = false;
         this.runner.group.position.set(0, 0, 0);
         this.runner.group.rotation.set(0, 0, 0);
         this.runner.contactShadow.material.opacity = 0.5;
@@ -1217,7 +1303,7 @@ export class GameScene {
       // катсцена входа: бегун влетает в подсвеченную дверь здания;
       // погоня не отваливается — на крышах полиция продолжает идти следом
       this.locationT += dt;
-      this.speed = damp(this.speed, 0, 4, dt);
+      this.speed = damp(this.speed, 0, 12, dt);
       this.world.update(dt, this.speed, this.player);
       this.police.update(dt, this.player, false);
 
@@ -1227,7 +1313,7 @@ export class GameScene {
       const openK = ease(clamp((k - 0.15) / 0.45, 0, 1));
 
       this.setDoorOpen(openK);
-      this.runner.update(dt, "run", this.speed);
+      this.runner.update(dt, "run", 14);
       this.runner.group.position.set(0, 0, PORTAL_TRIGGER_Z * moveK);
       this.runner.group.rotation.set(0, 0, 0);
       this.runner.contactShadow.material.opacity = 0.5 * (1 - moveK * 0.8);
@@ -1246,16 +1332,23 @@ export class GameScene {
         p.sliding = 0;
         p.grounded = true;
         p.support = 0;
-        // на крыше игрок выбегает уже из маленького сарая, а не из дома
+        // на крыше игрок сразу выбегает из маленького сарая вперёд: сарай
+        // стоит сбоку-сзади, дверью вперёд, створки уже открыты, и уезжает
+        // вместе с миром за камеру — «исчезать» ему не приходится
         this.buildingDoor.visible = false;
         this.roofShed.visible = true;
-        this.roofShed.position.set(0, 0, PORTAL_TRIGGER_Z);
+        this.roofShed.rotation.y = Math.PI;
+        this.roofShed.position.set(3.6, 0, 0.3);
         this.setShedOpen(1);
-        this.runner.group.position.set(0, 0, PORTAL_TRIGGER_Z);
+        // сарай-выход стартует далеко впереди и едет с миром к бегуну
+        this.roofExitZ = -(this.roofLength || ROOF_LENGTH);
+        this.runner.group.position.set(1.2, 0, 0);
         this.app.audio.sfx("siren");
       }
     } else if (this.phase === "roofOn") {
-      // выбегание из двери на крыши
+      // выбегание из сарая: бегун с первого кадра двигается вперёд, а сарай
+      // уезжает назад вместе с крышей — никакой анимации дверей и «пятящегося»
+      // выхода из проёма
       this.locationT += dt;
       this.speed = damp(this.speed, START_SPEED * 0.7, 4, dt);
       this.world.update(dt, this.speed, this.player);
@@ -1264,11 +1357,12 @@ export class GameScene {
       const k = clamp(this.locationT / ROOF_ON_DURATION, 0, 1);
       const ease = (v) => v * v * (3 - 2 * v);
       this.runner.update(dt, "run", this.speed);
-      this.runner.group.position.set(0, 0, PORTAL_TRIGGER_Z * (1 - ease(k)));
+      this.runner.group.position.set(1.2 * (1 - ease(k)), 0, 0);
       this.runner.group.rotation.set(0, 0, 0);
-      this.runner.contactShadow.material.opacity = 0.2 + 0.3 * ease(k);
-      // дверь сарая закрывается за спиной бегуна
-      this.setShedOpen(1 - k);
+      this.runner.contactShadow.material.opacity = 0.5;
+      // сарай — часть мира: едет назад с той же скоростью, что и крыша
+      this.roofShed.position.z += this.speed * dt;
+      this.setShedOpen(1);
 
       if (this.locationT >= ROOF_ON_DURATION) {
         this.phase = "running";
@@ -1279,21 +1373,21 @@ export class GameScene {
     } else if (this.phase === "roofDown") {
       // выход с крыш: та же дверь-лестничная клетка уводит вниз, на улицу
       this.locationT += dt;
-      this.speed = damp(this.speed, 0, 4, dt);
+      this.speed = damp(this.speed, 0, 12, dt);
       this.world.update(dt, this.speed, this.player);
       this.police.update(dt, this.player, false);
 
       const k = clamp(this.locationT / ROOF_DOWN_DURATION, 0, 1);
       const ease = (v) => v * v * (3 - 2 * v);
       const moveK = ease(clamp(k / 0.75, 0, 1));
-      const openK = ease(clamp((k - 0.15) / 0.45, 0, 1));
 
       // выход с крыш: бегун забегает в сарай на крыше, а на улице
-      // выбегает уже из подъезда большого дома
+      // выбегает уже из подъезда большого дома; створки открыты заранее
       this.roofShed.visible = true;
+      this.roofShed.rotation.y = 0;
       this.roofShed.position.set(0, 0, PORTAL_TRIGGER_Z);
-      this.setShedOpen(openK);
-      this.runner.update(dt, "run", this.speed);
+      this.setShedOpen(1);
+      this.runner.update(dt, "run", 14);
       this.runner.group.position.set(0, 0, PORTAL_TRIGGER_Z * moveK);
       this.runner.group.rotation.set(0, 0, 0);
       this.runner.contactShadow.material.opacity = 0.5 * (1 - moveK * 0.8);
@@ -1321,16 +1415,17 @@ export class GameScene {
         this.app.audio.sfx("siren");
       }
     } else if (this.phase === "streetIn") {
-      // выбегание из подъезда на улицу
+      // выбегание из подъезда на улицу; мир на секунду замирает, иначе
+      // закреплённая дверь «скользит» по движущемуся асфальту
       this.locationT += dt;
-      this.speed = damp(this.speed, START_SPEED * 0.7, 4, dt);
+      this.speed = damp(this.speed, 0, 12, dt);
       this.world.update(dt, this.speed, this.player);
       this.rain.update(dt, this.speed, this.player.x, 7);
       this.police.update(dt, this.player, false);
 
       const k = clamp(this.locationT / STREET_IN_DURATION, 0, 1);
       const ease = (v) => v * v * (3 - 2 * v);
-      this.runner.update(dt, "run", this.speed);
+      this.runner.update(dt, "run", 14);
       this.runner.group.position.set(0, 0, PORTAL_TRIGGER_Z * (1 - ease(k)));
       this.runner.group.rotation.set(0, 0, 0);
       this.runner.contactShadow.material.opacity = 0.2 + 0.3 * ease(k);

@@ -46,11 +46,10 @@
             <button
               class="btn btn-apply"
               id="apply-open"
-              data-action="open-apply"
+              data-action="open-feedback"
               type="button"
-              hidden
             >
-              <span class="btn-index">06</span><span>📨 Заявка в команду</span>
+              <span class="btn-index">06</span><span>💬 Отзывы &amp; заявки</span>
             </button>
             <button class="btn btn-admin" data-action="open-admin" type="button" hidden>
               <span class="btn-index">07</span><span>🕹️ Админ-панель</span>
@@ -719,6 +718,26 @@
               <span>Скорость <output id="admin-speed-out">×1.0</output></span>
               <input type="range" id="admin-speed" min="0.5" max="2.5" step="0.1" value="1" />
             </label>
+            <div class="admin-score-row">
+              <label for="admin-score">Текущие очки</label>
+              <input
+                id="admin-score"
+                type="number"
+                min="0"
+                step="100"
+                value="0"
+                inputmode="numeric"
+                autocomplete="off"
+              />
+              <button
+                class="btn btn-ghost btn-xs"
+                type="button"
+                data-action="admin-score-apply"
+                data-admin-power
+              >
+                Применить
+              </button>
+            </div>
             <div class="admin-actions">
               <button class="btn btn-ghost btn-xs" type="button" data-action="admin-boost" data-admin-power>⚡ Буст</button>
               <button class="btn btn-ghost btn-xs" type="button" data-action="admin-shield" data-admin-power>🛡 Щит</button>
@@ -755,6 +774,57 @@
             <div class="admin-actions">
               <button class="btn btn-ghost btn-xs" type="button" data-action="open-leaderboard-editor">Редактор лидербордов</button>
               <button class="btn btn-ghost btn-xs" id="admin-requests-btn" type="button" data-action="open-requests" hidden>📨 Заявки в команду</button>
+            </div>
+          </div>
+
+          <div class="editor-section" id="admin-moderation-section" hidden>
+            <div class="editor-section-title">Модерация игроков</div>
+            <p class="editor-note">
+              Переименование переносит аккаунт и рекорды на новый позывной
+              (пароль остаётся прежним). Предупреждение игрок увидит один раз,
+              бан блокирует запуск забега и отправку результатов. Доступно
+              только с аккаунта <b>olegus202</b>.
+            </p>
+            <label class="editor-field">
+              <span>Позывной игрока</span>
+              <input
+                id="admin-mod-player"
+                type="text"
+                list="admin-mod-names"
+                placeholder="Ник из таблицы…"
+                autocomplete="off"
+              />
+              <datalist id="admin-mod-names"></datalist>
+            </label>
+            <div class="admin-actions">
+              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-mod-check">Проверить</button>
+              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-mod-refresh">Обновить список</button>
+            </div>
+            <div class="le-status" id="admin-mod-status"></div>
+            <label class="editor-field">
+              <span>Новый позывной</span>
+              <input
+                id="admin-mod-rename"
+                type="text"
+                placeholder="Новое имя"
+                autocomplete="off"
+              />
+            </label>
+            <div class="admin-actions">
+              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-mod-rename">Переименовать</button>
+            </div>
+            <label class="editor-field">
+              <span>Текст предупреждения / бана</span>
+              <textarea
+                id="admin-mod-text"
+                rows="3"
+                placeholder="Текст, который увидит игрок"
+              ></textarea>
+            </label>
+            <div class="admin-actions">
+              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-mod-warn">⚠ Предупредить</button>
+              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-mod-ban">⛔ Забанить</button>
+              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-mod-unban">✅ Разбанить</button>
             </div>
           </div>
         </div>
@@ -868,6 +938,80 @@
         <div class="panel-actions">
           <button class="btn btn-ghost btn-sm" type="button" data-action="rq-refresh">Обновить</button>
           <button class="btn btn-primary btn-sm" type="button" data-action="rq-close">Закрыть</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= ОТЗЫВЫ И ЗАЯВКИ: ВЫБОР ================= -->
+    <div class="modal" id="feedback-modal" hidden>
+      <div class="panel name-panel" role="dialog" aria-modal="true" aria-labelledby="fb-title">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker">COMMUNITY // FEEDBACK</span>
+            <h2 id="fb-title">Отзывы &amp; заявки</h2>
+          </div>
+          <div class="panel-mark">💬</div>
+        </header>
+
+        <p class="panel-text">Что тебя интересует?</p>
+        <div class="panel-actions">
+          <button class="btn btn-primary" type="button" data-action="open-reviews">📝 Отзывы</button>
+          <button class="btn" type="button" data-action="open-apply">📨 Написать заявку</button>
+          <button class="btn btn-ghost" type="button" data-action="close-feedback">Назад</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= ОТЗЫВЫ ================= -->
+    <div class="modal" id="reviews-modal" hidden>
+      <div class="panel editor-panel reviews-panel" role="dialog" aria-modal="true" aria-labelledby="rv-title">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker">COMMUNITY // REVIEWS</span>
+            <h2 id="rv-title">Отзывы игроков</h2>
+          </div>
+          <div class="panel-mark">📝</div>
+        </header>
+
+        <div class="editor-scroll">
+          <label class="apply-field">
+            <span>Твой отзыв</span>
+            <textarea
+              id="review-text"
+              rows="4"
+              maxlength="4000"
+              placeholder="Что понравилось, что стоит улучшить…"
+            ></textarea>
+          </label>
+          <div class="admin-actions">
+            <button class="btn btn-primary btn-xs" id="review-send" type="button" data-action="review-send">Отправить</button>
+            <button class="btn btn-ghost btn-xs" type="button" data-action="reviews-refresh">Обновить</button>
+          </div>
+          <div class="reviews-list" id="reviews-list"></div>
+          <div class="le-status" id="reviews-status"></div>
+        </div>
+
+        <div class="panel-actions">
+          <button class="btn btn-primary btn-sm" type="button" data-action="close-reviews">Закрыть</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= СООБЩЕНИЕ (ПРЕДУПРЕЖДЕНИЕ / БАН) ================= -->
+    <div class="modal" id="notice-modal" hidden>
+      <div class="panel name-panel" role="dialog" aria-modal="true" aria-labelledby="notice-title">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker" id="notice-kicker">SYSTEM // NOTICE</span>
+            <h2 id="notice-title">Сообщение</h2>
+          </div>
+          <div class="panel-mark" id="notice-mark">⚠</div>
+        </header>
+
+        <p class="panel-text notice-text" id="notice-text"></p>
+
+        <div class="panel-actions">
+          <button class="btn btn-primary" type="button" data-action="close-notice">Понятно</button>
         </div>
       </div>
     </div>

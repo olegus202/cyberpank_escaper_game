@@ -40,6 +40,7 @@ import {
   defaultSkinDraft,
   formatFxValue,
   generateApplicationId,
+  generateReviewId,
   hexToInt,
   intToHex,
   isNeutralFx,
@@ -47,6 +48,8 @@ import {
   normalizeChangelog,
   normalizeCustomSkin,
   normalizeCustomSkins,
+  normalizeModeration,
+  normalizeReviews,
 } from "./core/content.js";
 import {
   SKIN_BASE_HEX,
@@ -165,6 +168,21 @@ export class App {
     this.requestsOpen = false;
     this.requestsHideTimer = 0;
     this.roleHelpOpen = false;
+    // отзывы игроков (content/reviews)
+    this.reviews = [];
+    this.reviewsOpen = false;
+    this.reviewsSaving = false;
+    this.reviewsHideTimer = 0;
+    this.reviewsLoaded = false;
+    // модерация: предупреждение/бан текущего игрока и карта правок
+    this.moderation = null;
+    this.moderationMap = null;
+    this.moderationLoading = false;
+    this.moderationChecked = false;
+    this.noticeData = null;
+    this.noticeOpen = false;
+    this.noticeHideTimer = 0;
+    this.feedbackHideTimer = 0;
 
     this.cacheDom();
     this.bindUI();
@@ -180,6 +198,9 @@ export class App {
     this.setupAudioUnlock();
     this.scheduleNamePrompt();
     this.scheduleAccountPrompt();
+    // переименование/бан могли выдать, пока игра была закрыта: подтягиваем
+    // сразу, чтобы окно входа уже спрашивало новый позывной
+    if (this.leaderboard.enabled && getName()) this.refreshModeration();
     this.renderChangelog();
     this.loadContent();
 
@@ -343,6 +364,24 @@ export class App {
       rqList: document.getElementById("rq-list"),
       rqStatus: document.getElementById("rq-status"),
       adminRequestsBtn: document.getElementById("admin-requests-btn"),
+      adminScore: document.getElementById("admin-score"),
+      adminModSection: document.getElementById("admin-moderation-section"),
+      adminModPlayer: document.getElementById("admin-mod-player"),
+      adminModNames: document.getElementById("admin-mod-names"),
+      adminModRename: document.getElementById("admin-mod-rename"),
+      adminModText: document.getElementById("admin-mod-text"),
+      adminModStatus: document.getElementById("admin-mod-status"),
+      feedbackModal: document.getElementById("feedback-modal"),
+      reviewsModal: document.getElementById("reviews-modal"),
+      reviewsList: document.getElementById("reviews-list"),
+      reviewsStatus: document.getElementById("reviews-status"),
+      reviewText: document.getElementById("review-text"),
+      reviewSend: document.getElementById("review-send"),
+      noticeModal: document.getElementById("notice-modal"),
+      noticeKicker: document.getElementById("notice-kicker"),
+      noticeTitle: document.getElementById("notice-title"),
+      noticeMark: document.getElementById("notice-mark"),
+      noticeText: document.getElementById("notice-text"),
     };
 
     // hit flash element
@@ -504,6 +543,9 @@ export class App {
       [this.dom.leaderboardEditor, () => this.closeLeaderboardEditor()],
       [this.dom.applyModal, () => this.closeApplyModal()],
       [this.dom.requestsModal, () => this.closeRequestsModal()],
+      [this.dom.feedbackModal, () => this.closeFeedbackModal()],
+      [this.dom.reviewsModal, () => this.closeReviewsModal()],
+      [this.dom.noticeModal, () => this.closeNotice()],
     ].forEach(([modal, close]) => {
       if (!modal) return;
       modal.addEventListener("click", (event) => {
@@ -578,6 +620,27 @@ export class App {
       case "admin-skin-clear":
         this.clearAdminSkin();
         break;
+      case "admin-score-apply":
+        this.applyAdminScore();
+        break;
+      case "admin-mod-refresh":
+        this.loadModerationPanel(true);
+        break;
+      case "admin-mod-check":
+        this.checkModerationTarget();
+        break;
+      case "admin-mod-rename":
+        this.moderateRename();
+        break;
+      case "admin-mod-warn":
+        this.moderateWarning();
+        break;
+      case "admin-mod-ban":
+        this.moderateBan(true);
+        break;
+      case "admin-mod-unban":
+        this.moderateBan(false);
+        break;
       case "open-leaderboard-editor":
         this.openLeaderboardEditor();
         break;
@@ -638,8 +701,31 @@ export class App {
       case "toggle-role-help":
         this.toggleRoleHelp();
         break;
+      case "open-feedback":
+        this.openFeedbackModal();
+        break;
+      case "close-feedback":
+        this.closeFeedbackModal();
+        break;
       case "open-apply":
+        this.closeFeedbackModal(true);
         this.openApplyModal();
+        break;
+      case "open-reviews":
+        this.closeFeedbackModal(true);
+        this.openReviewsModal();
+        break;
+      case "reviews-refresh":
+        this.loadReviews(true);
+        break;
+      case "review-send":
+        this.sendReview();
+        break;
+      case "close-reviews":
+        this.closeReviewsModal();
+        break;
+      case "close-notice":
+        this.closeNotice();
         break;
       case "apply-send":
         this.submitApplication();
@@ -825,6 +911,10 @@ export class App {
       this.openAccountModal("auto");
       return;
     }
+    if (this.isBanned()) {
+      this.showBanNotice();
+      return;
+    }
     this.audio.resume();
     if (!this.audio.musicOn) this.audio.startMusic();
     this.transition(() => {
@@ -846,6 +936,10 @@ export class App {
 
   restart() {
     if (this.state === "playing" || this.state === "paused" || this.state === "gameover") {
+      if (this.isBanned()) {
+        this.showBanNotice();
+        return;
+      }
       this.transition(() => {
         this.prepareRunScoring();
         this.active = this.game;
@@ -975,6 +1069,7 @@ export class App {
       this.syncProfileUI();
       this.audio.setDucked(false);
       if (this.isOlegus202()) this.refreshApplications();
+      if (this.leaderboard.enabled && this.isAccountUnlocked()) this.refreshModeration();
     });
   }
 
@@ -1073,6 +1168,14 @@ export class App {
       } else {
         box.hidden = true;
       }
+      this.syncScreenScroll();
+      return;
+    }
+
+    if (this.isBanned()) {
+      box.hidden = false;
+      box.className = "over-online warn";
+      text.textContent = "АККАУНТ ЗАБЛОКИРОВАН · результат не отправлен";
       this.syncScreenScroll();
       return;
     }
@@ -2722,7 +2825,9 @@ export class App {
   }
 
   markAdminCheat() {
-    if (this.isAdmin()) this.runNonScoring = true;
+    // админ-панель есть и у разработчика: любой её рычаг делает забег
+    // нерезультативным, иначе тестовые очки попадут в лидерборды
+    if (this.isAdminMode()) this.runNonScoring = true;
   }
 
   async openAccountModal(mode = "auto") {
@@ -2992,6 +3097,18 @@ export class App {
           return;
         }
         if (res.reason === "missing") {
+          // игрока могли переименовать модератором: аккаунт уже переехал на
+          // новый ключ, и вход нужно повторить под новым позывным
+          const renamed = await this.adoptRenameIfAny();
+          if (renamed) {
+            const retry = await this.leaderboard.verifyPassword(renamed, pass);
+            if (retry.ok) {
+              this.unlockAccount(renamed, true);
+              this.closeAccountModal(true);
+              this.toast(`Вход выполнен · новый позывной: ${renamed}`);
+              return;
+            }
+          }
           this.showAccountModal("set", this.accountModal?.row || row);
           this.setAccountError("Пароль ещё не задан — задайте его");
           return;
@@ -3063,6 +3180,7 @@ export class App {
     this.applySkins();
     this.refreshDevTools();
     if (this.isOlegus202()) this.refreshApplications();
+    if (this.leaderboard.enabled) this.refreshModeration();
     if (this.state === "records") this.loadRecords();
     if (this.state === "changelog") this.renderChangelog();
     if (this.state === "shop") this.renderShop();
@@ -3295,9 +3413,22 @@ export class App {
       this.dom.adminSpeed.value = String(value);
       if (this.dom.adminSpeedOut) this.dom.adminSpeedOut.textContent = `×${value.toFixed(1)}`;
     }
+    if (this.dom.adminScore) {
+      const enabled = active && paused;
+      this.dom.adminScore.disabled = !enabled;
+      // не перетираем число, пока его вводят вручную
+      if (paused && document.activeElement !== this.dom.adminScore) {
+        this.dom.adminScore.value = String(this.game?.getStats().score ?? 0);
+      }
+    }
     if (this.dom.adminDevSection) this.dom.adminDevSection.hidden = !dev;
     if (this.dom.adminRequestsBtn) {
       this.dom.adminRequestsBtn.hidden = !this.isOlegus202();
+    }
+    const owner = this.isOlegus202();
+    if (this.dom.adminModSection) {
+      this.dom.adminModSection.hidden = !owner;
+      if (owner && !this.moderationMap) this.loadModerationPanel(false);
     }
     if (this.dom.adminRunCounts) this.dom.adminRunCounts.checked = this.devRunCounts;
   }
@@ -3335,6 +3466,317 @@ export class App {
         break;
     }
     this.refreshAdminPanel();
+  }
+
+  /* ================================================================ */
+  /*  Админ: текущие очки                                              */
+  /* ================================================================ */
+
+  applyAdminScore() {
+    if (!this.isAdminMode()) {
+      this.toast("Админ-панель выключена");
+      return;
+    }
+    if (this.state !== "paused") {
+      this.toast("Очки можно менять на паузе");
+      return;
+    }
+    const raw = Number(String(this.dom.adminScore?.value ?? "").replace(",", "."));
+    if (!Number.isFinite(raw) || raw < 0) {
+      this.toast("Введите неотрицательное число очков");
+      return;
+    }
+    this.markAdminCheat();
+    const stats = this.game.setAdminScore(raw);
+    this.toast(`Текущие очки: ${formatNumber(stats.score)}`);
+    this.refreshAdminPanel();
+  }
+
+  /* ================================================================ */
+  /*  Модерация: переименование, предупреждения, баны (olegus202)       */
+  /* ================================================================ */
+
+  moderationTargetName() {
+    const raw = String(this.dom.adminModPlayer?.value || "").trim();
+    const name = sanitizeName(raw);
+    if (!isValidName(name)) {
+      this.toast("Введите корректный позывной (2–16 символов)");
+      return "";
+    }
+    return name;
+  }
+
+  async loadModerationPanel(showToast = false) {
+    if (!this.isOlegus202() || this.moderationLoading) return;
+    this.moderationLoading = true;
+    const [modRes, topRes] = await Promise.all([
+      this.leaderboard.content("moderation"),
+      this.leaderboard.top(100, "score", { raw: true }),
+    ]);
+    this.moderationLoading = false;
+    if (!this.isOlegus202()) return;
+    this.moderationMap = normalizeModeration(modRes.ok ? modRes.value : null);
+    if (this.dom.adminModNames) {
+      this.dom.adminModNames.textContent = "";
+      const names = (topRes.scores || []).map((row) => row.name).filter(Boolean);
+      for (const name of names) {
+        const option = document.createElement("option");
+        option.value = name;
+        this.dom.adminModNames.append(option);
+      }
+    }
+    if (showToast) this.toast("Список игроков обновлён");
+    this.checkModerationTarget();
+  }
+
+  checkModerationTarget() {
+    if (!this.dom.adminModStatus) return;
+    const name = sanitizeName(this.dom.adminModPlayer?.value || "");
+    if (!isValidName(name)) {
+      this.dom.adminModStatus.textContent = "Введите позывной игрока.";
+      return;
+    }
+    const entry = this.moderationMap?.players?.[playerKey(name)];
+    const parts = [`Игрок: ${name}.`];
+    if (entry?.warning) parts.push(`Предупреждение: ${entry.warning.text}`);
+    if (entry?.ban) parts.push(`БАН: ${entry.ban.text}`);
+    if (!entry?.warning && !entry?.ban) parts.push("Активных предупреждений и банов нет.");
+    this.dom.adminModStatus.textContent = parts.join(" ");
+  }
+
+  async saveModerationMap(map) {
+    const clean = normalizeModeration(map);
+    const res = await this.leaderboard.setContent("moderation", clean);
+    if (!res.ok) {
+      this.toast(`Не удалось сохранить модерацию: ${res.detail || "нет связи"}`);
+      return false;
+    }
+    this.moderationMap = clean;
+    this.checkModerationTarget();
+    return true;
+  }
+
+  async moderateWarning() {
+    if (!this.isOlegus202()) return;
+    const name = this.moderationTargetName();
+    if (!name) return;
+    const text = String(this.dom.adminModText?.value || "").trim();
+    if (!text) {
+      this.toast("Введите текст предупреждения");
+      return;
+    }
+    const key = playerKey(name);
+    const map = normalizeModeration(this.moderationMap);
+    const entry = map.players[key] || {};
+    entry.warning = {
+      id: `w-${Date.now().toString(36)}`,
+      text,
+      ts: Date.now(),
+    };
+    map.players[key] = entry;
+    if (await this.saveModerationMap(map)) {
+      this.toast(`Предупреждение выдано: ${name}`);
+    }
+  }
+
+  async moderateBan(active) {
+    if (!this.isOlegus202()) return;
+    const name = this.moderationTargetName();
+    if (!name) return;
+    const key = playerKey(name);
+    const map = normalizeModeration(this.moderationMap);
+    if (active) {
+      const text = String(this.dom.adminModText?.value || "").trim();
+      if (!text) {
+        this.toast("Введите текст бана — игрок его увидит");
+        return;
+      }
+      const entry = map.players[key] || {};
+      entry.ban = { text, ts: Date.now(), by: "olegus202" };
+      map.players[key] = entry;
+    } else if (map.players[key]) {
+      delete map.players[key].ban;
+      if (!Object.keys(map.players[key]).length) delete map.players[key];
+    }
+    if (await this.saveModerationMap(map)) {
+      this.toast(active ? `Забанен: ${name}` : `Разбанен: ${name}`);
+    }
+  }
+
+  async moderateRename() {
+    if (!this.isOlegus202()) return;
+    const from = this.moderationTargetName();
+    if (!from) return;
+    const to = sanitizeName(this.dom.adminModRename?.value || "");
+    if (!isValidName(to)) {
+      this.toast("Введите новый позывной (2–16 символов)");
+      return;
+    }
+    if (playerKey(from) === playerKey(to)) {
+      this.toast("Это тот же позывной");
+      return;
+    }
+    const res = await this.leaderboard.renamePlayer(from, to);
+    if (!res.ok) {
+      const detail =
+        res.reason === "taken"
+          ? "этот позывной уже занят"
+          : res.reason === "missing"
+            ? "игрок не найден в облаке"
+            : res.reason === "off"
+              ? "облако не подключено"
+              : res.detail || "нет связи";
+      this.toast(`Не удалось переименовать: ${detail}`);
+      return;
+    }
+    // переносим и запись модерации, чтобы бан/предупреждение не потерялись
+    const map = normalizeModeration(this.moderationMap);
+    const oldKey = playerKey(from);
+    const newKey = playerKey(to);
+    if (map.players[oldKey]) {
+      map.players[newKey] = map.players[oldKey];
+      delete map.players[oldKey];
+    }
+    map.renames[oldKey] = { name: to, ts: Date.now() };
+    await this.saveModerationMap(map);
+    if (this.dom.adminModPlayer) this.dom.adminModPlayer.value = to;
+    if (this.dom.adminModRename) this.dom.adminModRename.value = "";
+    this.toast(`Переименован: ${from} → ${to}`);
+    if (this.state === "records") this.loadRecords();
+  }
+
+  /* ================================================================ */
+  /*  Модерация: что видит сам игрок                                    */
+  /* ================================================================ */
+
+  isBanned() {
+    return Boolean(this.moderation?.ban);
+  }
+
+  /** Подхватывает переименование из content/renames. Возвращает новое имя. */
+  async adoptRenameIfAny() {
+    if (!this.leaderboard.enabled) return "";
+    const oldKey = playerKey(getName());
+    if (!oldKey) return "";
+    const res = await this.leaderboard.content("renames");
+    if (!res.ok || !res.value || typeof res.value !== "object") return "";
+    const row = res.value[oldKey];
+    if (!row || typeof row !== "object") return "";
+    const next = sanitizeName(row.name || "");
+    if (!isValidName(next) || playerKey(next) === oldKey) return "";
+    setName(next);
+    this.syncPlayerName();
+    this.toast(`Модератор изменил твой позывной: ${next}`);
+    return next;
+  }
+
+  async refreshModeration() {
+    if (!this.leaderboard.enabled || !getName()) return;
+    const [modRes, renameRes] = await Promise.all([
+      this.leaderboard.content("moderation"),
+      this.leaderboard.content("renames"),
+    ]);
+    if (!modRes.ok && !renameRes.ok) return;
+
+    const mod = normalizeModeration(modRes.ok ? modRes.value : null);
+    // карта переименований может лежать и отдельным ключом content/renames
+    if (renameRes.ok && renameRes.value && typeof renameRes.value === "object") {
+      for (const [key, row] of Object.entries(renameRes.value)) {
+        if (!row || typeof row !== "object") continue;
+        const name = sanitizeName(row.name || "");
+        if (isValidName(name) && !mod.renames[key]) {
+          mod.renames[key] = { name, ts: Number(row.ts) || 0 };
+        }
+      }
+    }
+
+    const myKey = playerKey(getName());
+    const rename = mod.renames[myKey];
+    if (rename && isValidName(rename.name) && playerKey(rename.name) !== myKey) {
+      setName(rename.name);
+      this.authUser = playerKey(rename.name);
+      this.syncPlayerName();
+      this.toast(`Модератор изменил твой позывной: ${rename.name}`);
+      if (this.state === "records") this.loadRecords();
+      if (this.state === "shop") this.renderShop();
+    }
+
+    const key = playerKey(getName());
+    const entry = mod.players[key] || null;
+    this.moderation = entry;
+    this.moderationChecked = true;
+
+    const seen = (() => {
+      try {
+        return localStorage.getItem("cyberpank-escaper.moderation.seen.v1") || "";
+      } catch {
+        return "";
+      }
+    })();
+    if (entry?.warning && entry.warning.id !== seen) {
+      this.showNotice({
+        kicker: "MODERATION // WARNING",
+        title: "Предупреждение",
+        mark: "⚠",
+        text: entry.warning.text,
+        kind: "warning",
+        warningId: entry.warning.id,
+      });
+    }
+    if (entry?.ban) this.showBanNotice();
+  }
+
+  showBanNotice() {
+    const ban = this.moderation?.ban;
+    this.showNotice({
+      kicker: "MODERATION // ACCESS DENIED",
+      title: "Аккаунт заблокирован",
+      mark: "⛔",
+      text: ban?.text || "Доступ к забегам закрыт модератором.",
+      kind: "ban",
+    });
+  }
+
+  showNotice({ kicker, title, mark, text, kind = "", warningId = "" }) {
+    this.noticeData = { kind, warningId };
+    if (this.dom.noticeKicker) this.dom.noticeKicker.textContent = kicker || "SYSTEM // NOTICE";
+    if (this.dom.noticeTitle) this.dom.noticeTitle.textContent = title || "Сообщение";
+    if (this.dom.noticeMark) this.dom.noticeMark.textContent = mark || "⚠";
+    if (this.dom.noticeText) this.dom.noticeText.textContent = text || "";
+    const modal = this.dom.noticeModal;
+    if (!modal) return;
+    this.noticeOpen = true;
+    if (this.noticeHideTimer) {
+      window.clearTimeout(this.noticeHideTimer);
+      this.noticeHideTimer = 0;
+    }
+    if (modal.hidden) {
+      modal.hidden = false;
+      requestAnimationFrame(() => modal.classList.add("in"));
+    } else {
+      modal.classList.add("in");
+    }
+  }
+
+  closeNotice() {
+    const modal = this.dom.noticeModal;
+    if (!modal) return;
+    if (this.noticeData?.kind === "warning" && this.noticeData.warningId) {
+      try {
+        localStorage.setItem(
+          "cyberpank-escaper.moderation.seen.v1",
+          this.noticeData.warningId
+        );
+      } catch {
+        /* ignore */
+      }
+    }
+    this.noticeData = null;
+    this.noticeOpen = false;
+    modal.classList.remove("in");
+    this.noticeHideTimer = window.setTimeout(() => {
+      if (!this.noticeOpen) modal.hidden = true;
+    }, 220);
   }
 
   /* ================================================================ */
@@ -3596,6 +4038,177 @@ export class App {
   }
 
   /* ================================================================ */
+  /*  Отзывы и заявки: выбор из меню                                   */
+  /* ================================================================ */
+
+  openFeedbackModal() {
+    const modal = this.dom.feedbackModal;
+    if (!modal) return;
+    if (modal.hidden) {
+      modal.hidden = false;
+      requestAnimationFrame(() => modal.classList.add("in"));
+    } else {
+      modal.classList.add("in");
+    }
+  }
+
+  closeFeedbackModal(immediate = false) {
+    const modal = this.dom.feedbackModal;
+    if (!modal) return;
+    modal.classList.remove("in");
+    if (immediate) {
+      if (this.feedbackHideTimer) window.clearTimeout(this.feedbackHideTimer);
+      modal.hidden = true;
+      return;
+    }
+    this.feedbackHideTimer = window.setTimeout(() => {
+      if (!modal.classList.contains("in")) modal.hidden = true;
+    }, 220);
+  }
+
+  /* ================================================================ */
+  /*  Отзывы (content/reviews)                                         */
+  /* ================================================================ */
+
+  async openReviewsModal() {
+    const modal = this.dom.reviewsModal;
+    if (!modal) return;
+    this.reviewsOpen = true;
+    if (this.reviewsHideTimer) {
+      window.clearTimeout(this.reviewsHideTimer);
+      this.reviewsHideTimer = 0;
+    }
+    if (modal.hidden) {
+      modal.hidden = false;
+      requestAnimationFrame(() => modal.classList.add("in"));
+    } else {
+      modal.classList.add("in");
+    }
+    await this.loadReviews(true);
+    window.setTimeout(() => this.dom.reviewText?.focus(), 80);
+  }
+
+  closeReviewsModal() {
+    this.reviewsOpen = false;
+    const modal = this.dom.reviewsModal;
+    if (!modal) return;
+    modal.classList.remove("in");
+    this.reviewsHideTimer = window.setTimeout(() => {
+      if (!this.reviewsOpen) modal.hidden = true;
+    }, 220);
+  }
+
+  async loadReviews(showEmptyStatus = false) {
+    if (!this.reviewsOpen) return;
+    if (this.dom.reviewsStatus) this.dom.reviewsStatus.textContent = "Загрузка…";
+    const res = await this.leaderboard.content("reviews");
+    if (!this.reviewsOpen) return;
+    if (!res.ok) {
+      this.reviews = [];
+      this.renderReviews();
+      if (this.dom.reviewsStatus) {
+        this.dom.reviewsStatus.textContent = this.leaderboard.enabled
+          ? `Не удалось загрузить отзывы: ${res.detail || "нет связи"}`
+          : "Облако не подключено — отзывы недоступны";
+      }
+      return;
+    }
+    this.reviews = normalizeReviews(res.value);
+    this.reviewsLoaded = true;
+    this.renderReviews();
+    if (this.dom.reviewsStatus) {
+      this.dom.reviewsStatus.textContent =
+        this.reviews.length > 0 ? `Всего отзывов: ${this.reviews.length}` : showEmptyStatus ? "Отзывов пока нет." : "";
+    }
+  }
+
+  renderReviews() {
+    const host = this.dom.reviewsList;
+    if (!host) return;
+    host.textContent = "";
+    if (!this.reviews.length) {
+      const empty = document.createElement("div");
+      empty.className = "review-empty";
+      empty.textContent = "Отзывов пока нет — стань первым.";
+      host.append(empty);
+      return;
+    }
+    for (const review of this.reviews) {
+      const card = document.createElement("article");
+      card.className = "review-card";
+      const head = document.createElement("header");
+      head.className = "review-head";
+      const nick = document.createElement("b");
+      nick.className = "review-nick";
+      nick.textContent = review.name;
+      const time = document.createElement("span");
+      time.className = "review-time";
+      time.textContent = review.ts ? new Date(review.ts).toLocaleString("ru-RU") : "";
+      head.append(nick, time);
+      const text = document.createElement("p");
+      text.className = "review-text";
+      text.textContent = review.text;
+      card.append(head, text);
+      host.append(card);
+    }
+  }
+
+  async sendReview() {
+    if (this.reviewsSaving) return;
+    if (!this.leaderboard.enabled) {
+      this.toast("Облако не подключено — отзыв не отправить");
+      return;
+    }
+    if (!this.isAccountUnlocked()) {
+      this.toast("Войдите в аккаунт, чтобы оставить отзыв");
+      return;
+    }
+    if (this.isBanned()) {
+      this.showBanNotice();
+      return;
+    }
+    const name = getName();
+    const text = String(this.dom.reviewText?.value || "").trim();
+    if (!text) {
+      this.toast("Напишите пару слов перед отправкой");
+      return;
+    }
+    this.reviewsSaving = true;
+    if (this.dom.reviewSend) this.dom.reviewSend.disabled = true;
+
+    // читаем свежий список, чтобы не потерять отзывы, пришедшие параллельно
+    const current = await this.leaderboard.content("reviews");
+    if (!current.ok) {
+      // без чтения запись затрёт чужие отзывы — лучше отказаться
+      this.reviewsSaving = false;
+      if (this.dom.reviewSend) this.dom.reviewSend.disabled = false;
+      this.toast(`Не удалось прочитать отзывы: ${current.detail || "нет связи"}`);
+      return;
+    }
+    const list = normalizeReviews(current.value);
+    list.unshift({
+      id: generateReviewId(),
+      player: playerKey(name),
+      name,
+      text,
+      ts: Date.now(),
+    });
+    const res = await this.leaderboard.setContent("reviews", normalizeReviews(list));
+
+    this.reviewsSaving = false;
+    if (this.dom.reviewSend) this.dom.reviewSend.disabled = false;
+    if (!res.ok) {
+      this.toast(`Не удалось отправить отзыв: ${res.detail || "нет связи"}`);
+      return;
+    }
+    this.reviews = normalizeReviews(list);
+    if (this.dom.reviewText) this.dom.reviewText.value = "";
+    if (this.dom.reviewsStatus) this.dom.reviewsStatus.textContent = `Всего отзывов: ${this.reviews.length}`;
+    this.renderReviews();
+    this.toast("Спасибо! Отзыв опубликован");
+  }
+
+  /* ================================================================ */
   /*  Заявки в команду                                                 */
   /* ================================================================ */
 
@@ -3608,11 +4221,11 @@ export class App {
     );
   }
 
-  /** Кнопки «Заявка» и «Входящие» зависят от статуса и наличия заявок. */
+  /** Кнопки «Отзывы & заявки» и «Входящие» зависят от роли и наличия заявок. */
   refreshApplicationButtons() {
-    if (this.dom.applyOpen) {
-      this.dom.applyOpen.hidden = !this.canSendApplication();
-    }
+    // «Отзывы & заявки» видна всегда: внутри выбор «Отзывы» / «Написать заявку»,
+    // а заявку может отправить не каждый — это проверяет уже сама форма
+    if (this.dom.applyOpen) this.dom.applyOpen.hidden = false;
     const owner = this.isOlegus202();
     if (this.dom.requestsOpen) this.dom.requestsOpen.hidden = !owner;
     if (this.dom.requestsCount) {
@@ -3623,9 +4236,9 @@ export class App {
   }
 
   /**
-   * Номера кнопок меню считаются по фактически видимым кнопкам.
-   * У обычного игрока видна «Заявка» (06), у olegus202 она скрыта —
-   * и админ-панель с заявками должны получить 06 и 07, без дыры.
+   * Номера кнопок меню считаются по фактически видимым кнопкам: у обычного
+   * игрока это «Отзывы & заявки» (06), у olegus202 к ней добавляются
+   * админ-панель и «Заявки» — нумерация идёт без дыр.
    */
   syncMenuIndexes() {
     const menu = this.dom.menuActions;

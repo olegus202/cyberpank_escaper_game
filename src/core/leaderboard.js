@@ -382,6 +382,29 @@ class FirebaseBackend {
     });
   }
 
+  /** Полная запись строки аккаунта — нужна для переименования. */
+  async writeAccount(name, row = {}) {
+    await fetchJSON(this.accountURL(name), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        passHash: String(row.passHash || ""),
+        passSalt: String(row.passSalt || ""),
+        role: row.role || "",
+        dev: row.role === ROLE_DEVELOPER,
+        grantedBy: String(row.grantedBy || ""),
+      }),
+    });
+  }
+
+  async deleteAccount(name) {
+    await fetchJSON(this.accountURL(name), { method: "DELETE" });
+  }
+
+  async deleteScore(name) {
+    await fetchJSON(this.scoreURL(name), { method: "DELETE" });
+  }
+
   async roleFlags() {
     const data = await fetchJSON(`${this.url}/accounts.json`);
     const map = new Map();
@@ -514,6 +537,34 @@ class SupabaseBackend {
       role: role || "",
       dev: role === ROLE_DEVELOPER,
       granted_by: grantedBy || "",
+    });
+  }
+
+  /** Полная запись строки аккаунта — нужна для переименования. */
+  async writeAccount(name, row = {}) {
+    await this.accountUpsert({
+      player: playerKey(name),
+      pass_hash: String(row.passHash || ""),
+      pass_salt: String(row.passSalt || ""),
+      role: row.role || "",
+      dev: row.role === ROLE_DEVELOPER,
+      granted_by: String(row.grantedBy || ""),
+    });
+  }
+
+  async deleteAccount(name) {
+    const key = encodeURIComponent(playerKey(name));
+    await fetchJSON(`${this.url}/rest/v1/accounts?player=eq.${key}`, {
+      method: "DELETE",
+      headers: this.headers,
+    });
+  }
+
+  async deleteScore(name) {
+    const key = encodeURIComponent(playerKey(name));
+    await fetchJSON(`${this.url}/rest/v1/scores?player=eq.${key}`, {
+      method: "DELETE",
+      headers: this.headers,
     });
   }
 
@@ -658,6 +709,70 @@ export class Leaderboard {
   /** Старый вызов: оставлен для совместимости, ставит/снимает разработчика. */
   async setDev(name, dev) {
     return this.setRole(name, dev ? ROLE_DEVELOPER : "", "");
+  }
+
+  /**
+   * Переименование игрока модератором: аккаунт (соль и хэш пароля) и строка
+   * рекордов переезжают на новый ключ, старые удаляются. Игрок продолжает
+   * входить новым позывным со старым паролем. Переименование записывается в
+   * `content/renames`, чтобы клиент игрока сам подхватил новое имя.
+   */
+  async renamePlayer(oldName, newName) {
+    if (!this.backend) return { ok: false, reason: "off" };
+    const oldKey = playerKey(oldName);
+    const newKey = playerKey(newName);
+    if (!oldKey || !newKey) return { ok: false, reason: "invalid" };
+    if (oldKey === newKey) return { ok: false, reason: "same" };
+    try {
+      const [account, oldScore, takenAccount, takenScore] = await Promise.all([
+        this.backend.account(oldKey),
+        this.backend.best(oldKey),
+        this.backend.account(newKey),
+        this.backend.best(newKey),
+      ]);
+      if (!account && !oldScore) return { ok: false, reason: "missing" };
+      if (takenAccount || takenScore) return { ok: false, reason: "taken" };
+
+      if (account) await this.backend.writeAccount(newKey, account);
+      if (oldScore) await this.backend.submit({ ...oldScore, name: newName });
+      // правила Firebase не дают удалить строку scores (newData.exists),
+      // поэтому старую строку дополнительно скрываем через content/leaderboard
+      try {
+        const current = await this.backend.content("leaderboard");
+        const overrides = current && typeof current === "object" && !Array.isArray(current) ? current : {};
+        overrides[oldKey] = { deleted: true, name: oldName };
+        await this.backend.setContent("leaderboard", overrides);
+      } catch {
+        /* скрытие — не критично, если облако не дало записать */
+      }
+      try {
+        if (oldScore) await this.backend.deleteScore(oldKey);
+      } catch {
+        /* старую строку скрыли выше */
+      }
+      try {
+        if (account) await this.backend.deleteAccount(oldKey);
+      } catch {
+        /* аккаунт переехал, старую строку можно оставить */
+      }
+
+      let renames = null;
+      try {
+        renames = await this.backend.content("renames");
+      } catch {
+        renames = null;
+      }
+      const map = renames && typeof renames === "object" ? renames : {};
+      map[oldKey] = { name: newName, ts: Date.now() };
+      try {
+        await this.backend.setContent("renames", map);
+      } catch {
+        /* переименование уже состоялось — карта не критична */
+      }
+      return { ok: true, row: { account, score: oldScore } };
+    } catch (error) {
+      return failure(error);
+    }
   }
 
   /** Map<playerKey, { role, grantedBy }> для админов и разработчиков. */

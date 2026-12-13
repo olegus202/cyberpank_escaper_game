@@ -83,7 +83,19 @@ export const DEFAULT_CHANGELOG = {
     },
     {
       title: "Доп. локации",
-      text: "каждые 10000 очков на краю появляется портал: люк в канализацию или подъезд многоэтажного дома во всю ширину дороги. На крышах бегун выбегает из маленького сарая-лестничной клетки, города по бокам нет, а между площадками — разрывы, бельевые верёвки (концовка 3) и прыжки по гражданским дронам.",
+      text: "каждые 10000 очков на краю появляется портал: люк в канализацию или подъезд многоэтажного дома во всю ширину дороги. На крышах бегун сразу выбегает из сарая-лестничной клетки вперёд, города по бокам нет, а между площадками — разрывы, бельевые верёвки (концовка 3) и прыжки по гражданским дронам. Выход из локации виден заранее: сарай подъезжает вместе с миром, люк в потолке подсвечивается.",
+    },
+    {
+      title: "Отзывы игроков",
+      text: "в меню — «Отзывы & заявки»: можно прочитать чужие отзывы и написать свой (хранятся в content/reviews), а также отправить заявку в команду.",
+    },
+    {
+      title: "Модерация",
+      text: "с аккаунта olegus202 можно менять позывные игроков (аккаунт и рекорды переезжают на новое имя), выдавать предупреждения и баны со своим текстом — игрок увидит их при входе.",
+    },
+    {
+      title: "Админ: текущие очки",
+      text: "на паузе в админ-панели можно выставить текущий счёт, чтобы сразу проверить события на 5000/6000/7000/10000 очков.",
     },
     {
       title: "Буст-прыжок, щит, магнит и «Монеты ×2»",
@@ -603,4 +615,132 @@ export function normalizeApplications(raw) {
   // новые заявки сверху; лимит — на количество строк, а не на символы
   list.sort((a, b) => (b.ts || 0) - (a.ts || 0));
   return list.slice(0, MAX_APPLICATIONS);
+}
+
+/* ------------------------------------------------------------------ */
+/*  Отзывы                                                             */
+/* ------------------------------------------------------------------ */
+
+const MAX_REVIEWS = 300;
+const MAX_REVIEW_TEXT = 4000;
+
+export function generateReviewId() {
+  return `rv-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/**
+ * Отзывы лежат в `content/reviews` списком (Firebase может вернуть объект
+ * с числовыми ключами). Новые — сверху, пустые и без ника отбрасываем.
+ */
+export function normalizeReviews(raw) {
+  let source = [];
+  if (Array.isArray(raw)) {
+    source = raw;
+  } else if (raw && typeof raw === "object") {
+    source = Array.isArray(raw.items) ? raw.items : Object.values(raw);
+  }
+
+  const seen = new Set();
+  const list = [];
+  for (const item of source) {
+    if (!item || typeof item !== "object") continue;
+    const name = cleanNickname(item.name);
+    if (!name) continue;
+    const text = String(item.text ?? "")
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+      .trim()
+      .slice(0, MAX_REVIEW_TEXT);
+    if (!text) continue;
+    const player = String(item.player || name)
+      .toLowerCase()
+      .replace(/[.$#[\]/]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    let id = String(item.id || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, "")
+      .slice(0, 48);
+    if (!id || seen.has(id)) {
+      id = generateReviewId();
+      while (seen.has(id)) id = generateReviewId();
+    }
+    seen.add(id);
+    list.push({
+      id,
+      player,
+      name,
+      text,
+      ts: Math.max(0, Math.round(Number(item.ts) || 0)),
+    });
+  }
+
+  list.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  return list.slice(0, MAX_REVIEWS);
+}
+
+/* ------------------------------------------------------------------ */
+/*  Модерация: переименования, предупреждения, баны                    */
+/* ------------------------------------------------------------------ */
+
+const MAX_MOD_TEXT = 4000;
+
+function cleanPlayerKey(raw) {
+  return String(raw ?? "")
+    .toLowerCase()
+    .replace(/[<>"'`\\]/g, "")
+    .replace(/[.$#[\]/]/g, "")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 40);
+}
+
+/**
+ * `content/moderation` = { players: { key: { warning, ban } }, renames: { key: { name, ts } } }.
+ * Карта читается клиентом игрока: предупреждение показывается один раз,
+ * бан блокирует запуск, переименование подхватывается автоматически.
+ */
+export function normalizeModeration(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const players = {};
+  const sourcePlayers = src.players && typeof src.players === "object" ? src.players : {};
+  for (const [key, row] of Object.entries(sourcePlayers)) {
+    const id = cleanPlayerKey(key);
+    if (!id || !row || typeof row !== "object") continue;
+    const entry = {};
+    if (row.warning && typeof row.warning === "object") {
+      const text = String(row.warning.text || "").trim().slice(0, MAX_MOD_TEXT);
+      if (text) {
+        entry.warning = {
+          id: String(row.warning.id || `w-${row.warning.ts || Date.now()}`).slice(0, 48),
+          text,
+          ts: Math.max(0, Math.round(Number(row.warning.ts) || 0)),
+        };
+      }
+    }
+    if (row.ban && typeof row.ban === "object") {
+      const text = String(row.ban.text || "").trim().slice(0, MAX_MOD_TEXT);
+      if (text) {
+        entry.ban = {
+          text,
+          ts: Math.max(0, Math.round(Number(row.ban.ts) || 0)),
+          by: cleanPlayerKey(row.ban.by || ""),
+        };
+      }
+    }
+    if (row.note) entry.note = String(row.note).trim().slice(0, MAX_MOD_TEXT);
+    if (Object.keys(entry).length) players[id] = entry;
+  }
+
+  const renames = {};
+  const srcRenames = src.renames && typeof src.renames === "object" ? src.renames : {};
+  for (const [key, row] of Object.entries(srcRenames)) {
+    const id = cleanPlayerKey(key);
+    if (!id || !row || typeof row !== "object") continue;
+    const name = cleanNickname(row.name);
+    if (!name) continue;
+    renames[id] = { name, ts: Math.max(0, Math.round(Number(row.ts) || 0)) };
+  }
+  return { players, renames };
 }

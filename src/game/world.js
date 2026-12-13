@@ -504,6 +504,10 @@ export class World {
     roadTex.repeat.set(2.2, 42);
     roadTex.needsUpdate = true;
     this.roadTex = roadTex;
+    // один тайл асфальта по длине дороги: прокрутка текстуры должна идти
+    // ровно с той же скоростью, что и объекты, иначе порталы «скользят»
+    // по покрытию (380 / 42 ≈ 9.05 м)
+    this.roadTileLength = 380 / 42;
 
     // Everything that belongs to the open street lives in one group so the
     // whole surface can be swapped for the sewer floor without leftovers.
@@ -1300,7 +1304,7 @@ export class World {
       this.extendRoofs();
     }
 
-    this.roadTex.offset.y -= dz / 9.2;
+    this.roadTex.offset.y -= dz / (this.roadTileLength || 9.05);
 
     // на крышах узор рисует extendRoofs, уличный конвейер стоит
     while (!this.roofMode && this.distance >= this.nextSpawn) {
