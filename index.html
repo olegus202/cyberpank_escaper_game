@@ -43,6 +43,9 @@
             <button class="btn" data-action="changelog" type="button">
               <span class="btn-index">05</span><span>Обновления</span>
             </button>
+            <button class="btn btn-quest" data-action="open-quests" type="button">
+              <span class="btn-index">06</span><span>🎯 Квесты <b class="quest-badge" data-quests-badge hidden>0</b></span>
+            </button>
             <button
               class="btn btn-apply"
               id="apply-open"
@@ -437,6 +440,7 @@
         <div class="panel-actions">
           <button class="btn btn-primary" data-action="resume" type="button">Продолжить</button>
           <button class="btn" data-action="restart" type="button">Заново</button>
+          <button class="btn" data-action="open-quests" type="button">🎯 Квесты <b class="quest-badge" data-quests-badge hidden>0</b></button>
           <button class="btn btn-ghost" data-action="to-menu" type="button">В меню</button>
           <button class="btn btn-admin" data-action="open-admin" type="button" hidden>🕹️ Админ-панель</button>
         </div>
@@ -515,10 +519,57 @@
           <button class="btn btn-primary" data-action="restart" type="button">Ещё раз</button>
           <button class="btn" data-action="records" type="button">Лидерборды</button>
           <button class="btn" data-action="shop" type="button">Магазин</button>
+          <button class="btn" data-action="open-quests" type="button">🎯 Квесты <b class="quest-badge" data-quests-badge hidden>0</b></button>
           <button class="btn btn-ghost" data-action="to-menu" type="button">В меню</button>
         </div>
       </div>
     </section>
+
+    <!-- ================= КВЕСТЫ ================= -->
+    <div class="modal" id="quests-modal" hidden>
+      <div class="panel editor-panel quests-panel" role="dialog" aria-modal="true" aria-labelledby="quests-title">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker">DAILY &amp; WEEKLY // CONTRACTS</span>
+            <h2 id="quests-title">Квесты</h2>
+          </div>
+          <div class="panel-head-actions">
+            <button class="btn btn-ghost btn-xs" type="button" data-action="quests-refresh">Обновить</button>
+            <div class="panel-mark">🎯</div>
+          </div>
+        </header>
+
+        <div class="editor-scroll">
+          <div class="quests-section">
+            <div class="quests-head">
+              <div>
+                <b>Ежедневные</b>
+                <span id="quests-daily-period">—</span>
+              </div>
+              <span class="quests-timer" id="quests-daily-timer"></span>
+            </div>
+            <div class="quests-list" id="quests-daily"></div>
+          </div>
+
+          <div class="quests-section">
+            <div class="quests-head">
+              <div>
+                <b>Недельные</b>
+                <span id="quests-weekly-period">—</span>
+              </div>
+              <span class="quests-timer" id="quests-weekly-timer"></span>
+            </div>
+            <div class="quests-list" id="quests-weekly"></div>
+          </div>
+
+          <div class="le-status" id="quests-status"></div>
+        </div>
+
+        <div class="panel-actions">
+          <button class="btn btn-primary btn-sm" type="button" data-action="close-quests">Закрыть</button>
+        </div>
+      </div>
+    </div>
 
     <!-- ================= ИМЯ ИГРОКА ================= -->
     <div class="modal" id="name-modal" hidden>
@@ -678,6 +729,16 @@
           <div class="editor-section">
             <div class="editor-section-title" id="se-form-title">Новый скин</div>
             <div id="se-form"></div>
+          </div>
+
+          <div class="editor-section">
+            <div class="editor-section-title">Доступ к скинам</div>
+            <p class="editor-note">
+              «Все» — скин доступен каждому игроку. «Админы» и «Разработчики» — только
+              соответствующим ролям (разработчик видит всё). Закрытый скин нельзя купить
+              или надеть, пока роль не позволяет.
+            </p>
+            <div class="skin-access-list" id="se-access"></div>
           </div>
 
           <div class="name-error" id="se-error">Не удалось сохранить</div>

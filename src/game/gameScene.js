@@ -595,6 +595,12 @@ export class GameScene {
     this.targetsActive = false;
     this.robocopsActive = false;
     this.nukeT = 0;
+    // счётчики квестов: обнуляются вместе с забегом
+    this.jumpedCount = 0;
+    this.slidCount = 0;
+    this.nukeLaunched = 0;
+    this.roofCompleted = false;
+    this.sewerCompleted = false;
     this.applySkinFx();
     this.police.stop();
     this.manhole.visible = false;
@@ -754,6 +760,13 @@ export class GameScene {
       distance,
       coins,
       speed: this.speed,
+      // итоги для квестов: счётчики живут до конца забега и уходят в
+      // handleGameOver вместе с остальной статистикой
+      jumped: this.jumpedCount || 0,
+      slid: this.slidCount || 0,
+      nukes: this.nukeLaunched || 0,
+      roofDone: this.roofCompleted ? 1 : 0,
+      sewerDone: this.sewerCompleted ? 1 : 0,
     };
   }
 
@@ -999,6 +1012,8 @@ export class GameScene {
     if (this.phase !== "running") return;
     this.sewerT = 0;
     this.phase = "sewerOut";
+    // канализацию прошли: выход начался до того, как игрок поднялся наверх
+    this.sewerCompleted = true;
     this.world.clearAhead(-110, 14);
     this.manhole.visible = false;
     this.ceilingHatch.visible = true;
@@ -1038,6 +1053,7 @@ export class GameScene {
     if (this.phase !== "running") return;
     this.locationT = 0;
     this.phase = "roofDown";
+    this.roofCompleted = true;
     // препятствия впереди убираем, но площадку под ногами не трогаем
     this.world.clearAhead(-110, 14, true);
     // сарай уже подъехал к бегуну; створки открыты, без анимации
@@ -1081,6 +1097,9 @@ export class GameScene {
   /* ---------------------------------------------------------------- */
   startNuke() {
     if (this.phase !== "running") return;
+    // запуск ракеты засчитывается квесту: счёт фиксируется, но счётчики
+    // забега должны пережить развилку и попасть на экран поражения
+    this.nukeLaunched = 1;
     /*
      * Счёт ядерной концовки задаётся один раз, ровно на 3000, и дальше не
      * растёт. Дистанцию и чипы подгоняем под это число: иначе при пороге
@@ -1090,7 +1109,17 @@ export class GameScene {
     const live = this.getStats();
     const distance = Math.min(live.distance, CHOICE_SCORE);
     const coins = Math.min(live.coins, Math.floor((CHOICE_SCORE - distance) / 10));
-    this.frozenStats = { score: CHOICE_SCORE, distance, coins, speed: live.speed };
+    this.frozenStats = {
+      score: CHOICE_SCORE,
+      distance,
+      coins,
+      speed: live.speed,
+      jumped: live.jumped,
+      slid: live.slid,
+      nukes: live.nukes,
+      roofDone: live.roofDone,
+      sewerDone: live.sewerDone,
+    };
 
     this.phase = "nuking";
     this.nukeT = 0;
@@ -1559,6 +1588,14 @@ export class GameScene {
 
     const sweep = this.speed * dt * 0.9;
     const q = this.world.queryPlayer(p, sweep, fall, dt);
+    if (q.cleared?.length) {
+      // квесты «перепрыгнуть / проскользить»: считаем только те препятствия,
+      // которые реально разминулись по высоте — над ними или под ними
+      for (const kind of q.cleared) {
+        if (kind === "jump") this.jumpedCount += 1;
+        else if (kind === "slide") this.slidCount += 1;
+      }
+    }
     if (q.hit) {
       // A flooded trench is a fall, not an impact: neither the shield nor
       // its shockwave can save the runner here.

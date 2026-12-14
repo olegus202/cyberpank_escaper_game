@@ -94,6 +94,19 @@ export class Profile {
     return this.data;
   }
 
+  /**
+   * Награда за квест. Монеты зачисляются и в накопленное (колонка таблицы),
+   * и в баланс магазина — это честно заработанная валюта.
+   */
+  addCoins(amount = 0) {
+    const gained = int(amount, 0, 999999);
+    if (!gained) return this.data;
+    this.data.coins = int(this.data.coins + gained);
+    this.data.bank = int(this.data.bank + gained);
+    this.save();
+    return this.data;
+  }
+
   /** Прошлые заслуги: локальный рекорд из настроек становится частью профиля. */
   adoptLegacyRecord(best) {
     const value = int(best, 0, 9999999);

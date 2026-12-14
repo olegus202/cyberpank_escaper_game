@@ -33,6 +33,7 @@ import {
 import {
   DEFAULT_ITEM_BG,
   DEFAULT_ITEM_COLOR,
+  SKIN_ACCESS_LABELS,
   SKIN_FX_DEFS,
   SKIN_FX_GROUPS,
   SKIN_PALETTE_KEYS,
@@ -50,7 +51,24 @@ import {
   normalizeCustomSkins,
   normalizeModeration,
   normalizeReviews,
+  normalizeSkinAccess,
+  normalizeSkinAccessMap,
 } from "./core/content.js";
+import {
+  applyRunToProgress,
+  dayKey,
+  emptyQuestProgress,
+  generateDaily,
+  generateWeekly,
+  normalizeQuestProgress,
+  normalizeQuests,
+  periodLabel,
+  periodTimeLeft,
+  questIcon,
+  questReward,
+  questTitle,
+  weekKey,
+} from "./core/quests.js";
 import {
   SKIN_BASE_HEX,
   SKINS,
@@ -74,6 +92,9 @@ const QUALITY_LABELS = { low: "низкое", medium: "среднее", high: "�
  * по-прежнему открывается только по роли из облака.
  */
 const DEV_ADMIN = String(import.meta.env?.VITE_DEV_ADMIN || "") === "1";
+
+/** Локальный прогресс квестов: набор общий, а выполнение — у каждого своё. */
+const QUEST_PROGRESS_KEY = "cyberpank-escaper.quests.v1";
 
 export class App {
   constructor() {
@@ -185,6 +206,16 @@ export class App {
     this.noticeOpen = false;
     this.noticeHideTimer = 0;
     this.feedbackHideTimer = 0;
+    // доступ к скинам: карта `{ skinId: "admin" | "developer" }`
+    this.skinAccess = {};
+    // квесты: общий набор из облака + локальный прогресс
+    this.quests = null;
+    this.questProgress = this.readQuestProgress();
+    this.questsOpen = false;
+    this.questsHideTimer = 0;
+    this.questsLoading = false;
+    this.questsLoaded = false;
+    this.questsStatus = "";
 
     this.cacheDom();
     this.bindUI();
@@ -204,6 +235,7 @@ export class App {
     // сразу, чтобы окно входа уже спрашивало новый позывной
     if (this.leaderboard.enabled && getName()) this.refreshModeration();
     this.renderChangelog();
+    this.refreshQuestBadge();
     this.loadContent();
 
     this.game.onGameOver = (stats, type) => this.handleGameOver(stats, type);
@@ -332,6 +364,16 @@ export class App {
       seFormTitle: document.getElementById("se-form-title"),
       seError: document.getElementById("se-error"),
       seSave: document.getElementById("se-save"),
+      seAccess: document.getElementById("se-access"),
+      questsModal: document.getElementById("quests-modal"),
+      questsDaily: document.getElementById("quests-daily"),
+      questsWeekly: document.getElementById("quests-weekly"),
+      questsDailyPeriod: document.getElementById("quests-daily-period"),
+      questsWeeklyPeriod: document.getElementById("quests-weekly-period"),
+      questsDailyTimer: document.getElementById("quests-daily-timer"),
+      questsWeeklyTimer: document.getElementById("quests-weekly-timer"),
+      questsStatus: document.getElementById("quests-status"),
+      questBadges: Array.from(document.querySelectorAll("[data-quests-badge]")),
       adminButtons: Array.from(document.querySelectorAll('[data-action="open-admin"]')),
       adminPanel: document.getElementById("admin-panel"),
       adminKicker: document.getElementById("admin-kicker"),
@@ -406,7 +448,7 @@ export class App {
       left: () => this.handleAction("left"),
       right: () => this.handleAction("right"),
       jump: () => {
-        if (this.nameModal || this.accountModal) return;
+        if (this.nameModal || this.accountModal || this.questsOpen) return;
         if (this.state === "menu") {
           this.startGame();
         } else {
@@ -521,6 +563,11 @@ export class App {
         this.changeRole(select.dataset.rolePlayer, select.value, select);
         return;
       }
+      const accessSelect = event.target.closest("select[data-skin-access]");
+      if (accessSelect) {
+        this.setSkinAccess(accessSelect.dataset.skinAccess, accessSelect.value);
+        return;
+      }
       if (event.target === this.dom.adminEnabled) {
         this.setAdminPanelOn(this.dom.adminEnabled.checked);
       } else if (event.target === this.dom.adminRunCounts) {
@@ -556,6 +603,7 @@ export class App {
       [this.dom.feedbackModal, () => this.closeFeedbackModal()],
       [this.dom.reviewsModal, () => this.closeReviewsModal()],
       [this.dom.moderationModal, () => this.closeModerationModal()],
+      [this.dom.questsModal, () => this.closeQuestsModal()],
       [this.dom.noticeModal, () => this.closeNotice()],
     ].forEach(([modal, close]) => {
       if (!modal) return;
@@ -792,6 +840,18 @@ export class App {
       case "changelog":
         this.openChangelog();
         break;
+      case "open-quests":
+        this.openQuestsModal();
+        break;
+      case "close-quests":
+        this.closeQuestsModal();
+        break;
+      case "quests-refresh":
+        this.refreshQuests(true);
+        break;
+      case "quest-claim":
+        this.claimQuest(button?.dataset.section, button?.dataset.quest);
+        break;
       case "refresh-records":
         this.loadRecords();
         break;
@@ -847,6 +907,10 @@ export class App {
 
   handlePauseKey() {
     if (this.accountModal) return;
+    if (this.questsOpen) {
+      this.closeQuestsModal();
+      return;
+    }
     if (this.adminPanelOpen) {
       this.closeAdminPanel();
       return;
@@ -886,6 +950,7 @@ export class App {
 
   handleConfirm() {
     if (this.nameModal || this.accountModal) return;
+    if (this.questsOpen) return;
     if (this.state === "choice" || this.state === "ending") return;
     if (this.state === "menu") this.startGame();
     else if (this.state === "paused") this.resume();
@@ -943,6 +1008,8 @@ export class App {
     }
     // позывной могли изменить, пока игра была закрыта
     if (this.leaderboard.enabled) this.adoptRenameIfAny();
+    // новый день/неделя: набор квестов обновляется при входе первого игрока
+    this.refreshQuests();
     this.audio.resume();
     if (!this.audio.musicOn) this.audio.startMusic();
     this.transition(() => {
@@ -969,6 +1036,7 @@ export class App {
         return;
       }
       if (this.leaderboard.enabled) this.adoptRenameIfAny();
+      this.refreshQuests();
       this.transition(() => {
         this.prepareRunScoring();
         this.active = this.game;
@@ -1099,6 +1167,7 @@ export class App {
       this.audio.setDucked(false);
       if (this.isOlegus202()) this.refreshApplications();
       if (this.leaderboard.enabled && this.isAccountUnlocked()) this.refreshModeration();
+      this.refreshQuests();
     });
   }
 
@@ -1171,6 +1240,7 @@ export class App {
         distance: stats.distance,
         chips: stats.coins,
       });
+      this.recordQuestRun(stats);
     }
     this.syncProfileUI();
     this.submitRun(stats);
@@ -1283,12 +1353,14 @@ export class App {
     this.renderChangelog();
     if (!this.leaderboard.enabled) {
       this.changelogLoaded = true;
+      this.refreshQuests();
       return;
     }
     const token = ++this.changelogToken;
-    const [changelogRes, skinsRes] = await Promise.all([
+    const [changelogRes, skinsRes, accessRes] = await Promise.all([
       this.leaderboard.content("changelog"),
       this.leaderboard.content("skins"),
+      this.leaderboard.content("skin-access"),
     ]);
     if (
       token === this.changelogToken &&
@@ -1302,6 +1374,8 @@ export class App {
     this.changelogLoaded = true;
     this.renderChangelog();
     if (skinsRes.ok) this.applyCustomSkins(skinsRes.value);
+    if (accessRes.ok) this.applySkinAccess(accessRes.value);
+    this.refreshQuests();
   }
 
   async refreshChangelog() {
@@ -1631,9 +1705,93 @@ export class App {
 
   async refreshCustomSkins() {
     if (!this.leaderboard.enabled) return;
-    const res = await this.leaderboard.content("skins");
-    if (!res.ok) return;
-    this.applyCustomSkins(res.value);
+    const [skinsRes, accessRes] = await Promise.all([
+      this.leaderboard.content("skins"),
+      this.leaderboard.content("skin-access"),
+    ]);
+    if (skinsRes.ok) this.applyCustomSkins(skinsRes.value);
+    // ограничения доступа могли поменять с другого устройства
+    if (accessRes.ok) this.applySkinAccess(accessRes.value);
+  }
+
+  /* ---------- доступ к скинам (content/skin-access) ---------- */
+
+  applySkinAccess(raw) {
+    this.skinAccess = normalizeSkinAccessMap(raw);
+    this.applySkins();
+    if (this.dom.skinEditor && !this.dom.skinEditor.hidden) this.renderSkinAccess();
+    if (this.state === "shop") this.renderShop();
+  }
+
+  skinAccessOf(id) {
+    return normalizeSkinAccess(this.skinAccess?.[id]);
+  }
+
+  /**
+   * «Все» — доступен каждому; «Админы» — админам и разработчикам (старшая
+   * роль видит всё); «Разработчики» — только разработчикам и владельцу.
+   */
+  skinAllowed(id) {
+    const access = this.skinAccessOf(id);
+    if (access === "admin") return this.isAdmin() || this.isDeveloper();
+    if (access === "developer") return this.isDeveloper();
+    return true;
+  }
+
+  async setSkinAccess(id, rawAccess) {
+    if (!this.isDeveloper()) {
+      this.toast("Менять доступ к скинам может только разработчик");
+      this.renderSkinAccess();
+      return;
+    }
+    if (!isKnownSkin(id)) return;
+    const skin = findSkin(id);
+    const access = normalizeSkinAccess(rawAccess);
+    if (access === "all") delete this.skinAccess[skin.id];
+    else this.skinAccess[skin.id] = access;
+
+    const res = await this.leaderboard.setContent("skin-access", this.skinAccess);
+    this.toast(
+      res.ok
+        ? `«${skin.name}»: доступ — ${SKIN_ACCESS_LABELS[access]}`
+        : "Доступ изменён локально · облако не ответило"
+    );
+    this.renderSkinAccess();
+    this.applySkins();
+    if (this.state === "shop") this.renderShop();
+  }
+
+  /** Таблица «Доступ» в редакторе скинов: базовые и кастомные в одном списке. */
+  renderSkinAccess() {
+    const host = this.dom.seAccess;
+    if (!host) return;
+    host.textContent = "";
+    for (const skin of SKINS) {
+      const row = document.createElement("div");
+      row.className = "skin-access-row";
+
+      const name = document.createElement("span");
+      name.className = "skin-access-name";
+      name.textContent = skin.name;
+      if (skin.custom) {
+        const tag = document.createElement("small");
+        tag.textContent = " · кастомный";
+        name.append(tag);
+      }
+
+      const select = document.createElement("select");
+      select.dataset.skinAccess = skin.id;
+      select.setAttribute("aria-label", `Доступ к скину ${skin.name}`);
+      for (const value of ["all", "admin", "developer"]) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = SKIN_ACCESS_LABELS[value];
+        select.append(option);
+      }
+      select.value = this.skinAccessOf(skin.id);
+      row.append(name, select);
+      host.append(row);
+    }
   }
 
   /* ================================================================ */
@@ -1667,7 +1825,10 @@ export class App {
     if (this.adminSkinId && this.isAdminMode() && isKnownSkin(this.adminSkinId)) {
       return this.adminSkinId;
     }
-    return this.profile.get("skin") || "classic";
+    const id = this.profile.get("skin") || "classic";
+    // скин могли закрыть после покупки: пока роль не позволяет — рисуем
+    // классику, но выбор в профиле не затираем
+    return this.skinAllowed(id) ? id : "classic";
   }
 
   /** Перекрашивает раннера в меню и в забеге в выбранный скин. */
@@ -1693,6 +1854,10 @@ export class App {
     }
     const skin = findSkin(id);
     if (!skin) return;
+    if (!this.skinAllowed(skin.id)) {
+      this.toast("Этот скин доступен только разработчикам");
+      return;
+    }
     this.adminSkinId = skin.id;
     this.markAdminCheat();
     this.applySkins();
@@ -1712,6 +1877,10 @@ export class App {
   buySkin(id) {
     const skin = findSkin(id);
     if (!skin || this.profile.owns(skin.id)) return;
+    if (!this.skinAllowed(skin.id)) {
+      this.toast(`Скин доступен только: ${SKIN_ACCESS_LABELS[this.skinAccessOf(skin.id)]}`);
+      return;
+    }
     const result = this.profile.buy(skin.id, skin.price);
     if (!result.ok) {
       if (result.reason === "funds") {
@@ -1730,6 +1899,10 @@ export class App {
   selectSkin(id) {
     const skin = findSkin(id);
     if (!skin) return;
+    if (!this.skinAllowed(skin.id)) {
+      this.toast(`Скин доступен только: ${SKIN_ACCESS_LABELS[this.skinAccessOf(skin.id)]}`);
+      return;
+    }
     // бесплатный кастомный скин (цена 0) выдаётся сразу
     if (!this.profile.owns(skin.id) && skin.price <= 0) {
       this.profile.buy(skin.id, 0);
@@ -1756,12 +1929,16 @@ export class App {
       const owned = this.profile.owns(skin.id);
       const adminActive = adminMode && this.adminSkinId === skin.id;
       const active = this.currentSkinId() === skin.id;
+      const access = this.skinAccessOf(skin.id);
+      const allowed = this.skinAllowed(skin.id);
 
       const card = document.createElement("article");
       card.className = "skin-card";
       if (active) card.classList.add("active");
       if (owned) card.classList.add("owned");
       if (adminActive) card.classList.add("admin-active");
+      if (access !== "all") card.classList.add("restricted");
+      if (!allowed) card.classList.add("locked");
 
       const swatch = document.createElement("div");
       swatch.className = "skin-swatch";
@@ -1785,12 +1962,23 @@ export class App {
       perk.className = "skin-perk";
       perk.textContent = skin.perk;
       body.append(name, desc, perk);
+      if (access !== "all") {
+        const accessTag = document.createElement("span");
+        accessTag.className = "skin-access-tag";
+        accessTag.textContent = `🔒 Доступ: ${SKIN_ACCESS_LABELS[access]}`;
+        body.append(accessTag);
+      }
 
       const action = document.createElement("button");
       action.type = "button";
       action.className = "btn btn-sm";
 
-      if (adminActive) {
+      if (!allowed) {
+        action.classList.add("btn-ghost");
+        action.textContent =
+          access === "developer" ? "Только для разработчиков" : "Только для админов";
+        action.disabled = true;
+      } else if (adminActive) {
         action.classList.add("btn-ghost");
         action.dataset.action = "admin-skin-clear";
         action.textContent = "Снять АДМИН";
@@ -1823,18 +2011,20 @@ export class App {
       price.className = "skin-price";
       price.textContent = adminActive
         ? "АДМИН · не в зачёт"
-        : owned
-          ? "куплено"
-          : skin.price > 0
-            ? `${formatNumber(skin.price)} монет`
-            : "бесплатно";
+        : !allowed
+          ? `доступ: ${SKIN_ACCESS_LABELS[access].toLowerCase()}`
+          : owned
+            ? "куплено"
+            : skin.price > 0
+              ? `${formatNumber(skin.price)} монет`
+              : "бесплатно";
 
       const actions = document.createElement("div");
       actions.className = "skin-actions";
       actions.append(action);
 
       // недоступный платный скин можно надеть админской кнопкой
-      if (adminMode && !owned && skin.price > 0 && !adminActive) {
+      if (adminMode && allowed && !owned && skin.price > 0 && !adminActive) {
         const adminButton = document.createElement("button");
         adminButton.type = "button";
         adminButton.className = "btn btn-ghost btn-sm admin-skin-btn";
@@ -1893,6 +2083,7 @@ export class App {
   renderSkinEditor() {
     this.renderSkinEditorList();
     this.renderSkinEditorForm();
+    this.renderSkinAccess();
   }
 
   renderSkinEditorList() {
@@ -4482,6 +4673,281 @@ export class App {
   }
 
   /* ================================================================ */
+  /*  Ежедневные и еженедельные квесты                                 */
+  /* ================================================================ */
+
+  readQuestProgress() {
+    try {
+      const raw = localStorage.getItem(QUEST_PROGRESS_KEY);
+      if (!raw) return emptyQuestProgress();
+      return normalizeQuestProgress(JSON.parse(raw));
+    } catch {
+      return emptyQuestProgress();
+    }
+  }
+
+  saveQuestProgress() {
+    try {
+      localStorage.setItem(QUEST_PROGRESS_KEY, JSON.stringify(this.questProgress));
+    } catch {
+      /* хранилище может быть недоступно */
+    }
+  }
+
+  /**
+   * Читает общий набор из облака. Если день/неделя сменились, генерирует
+   * новый набор детерминированно (по ключу периода) и записывает его, чтобы
+   * остальные игроки увидели те же задания. Без сети набор тоже собирается —
+   * просто остаётся локальным.
+   */
+  async refreshQuests(showToast = false) {
+    const now = new Date();
+    const today = dayKey(now);
+    const thisWeek = weekKey(now);
+    let data = null;
+
+    if (this.leaderboard.enabled) {
+      this.questsLoading = true;
+      const res = await this.leaderboard.content("quests");
+      this.questsLoading = false;
+      if (res.ok) data = normalizeQuests(res.value);
+    }
+
+    const next = { daily: data?.daily || null, weekly: data?.weekly || null };
+    let changed = false;
+    if (!next.daily || next.daily.period !== today) {
+      next.daily = generateDaily(now);
+      changed = true;
+    }
+    if (!next.weekly || next.weekly.period !== thisWeek) {
+      next.weekly = generateWeekly(now);
+      changed = true;
+    }
+
+    this.quests = next;
+    this.questsLoaded = true;
+    this.syncQuestProgressPeriods();
+    if (changed && this.leaderboard.enabled) {
+      // генерация детерминированная: даже параллельная запись не создаст
+      // другого набора, поэтому гонка безопасна
+      this.leaderboard.setContent("quests", next).catch(() => null);
+    }
+    this.renderQuests();
+    this.refreshQuestBadge();
+    if (showToast) this.toast(changed ? "Квесты обновлены" : "Квесты актуальны");
+  }
+
+  /**
+   * Смена периода обнуляет прогресс только этого раздела: недельный прогресс
+   * не должен сгорать в полночь.
+   */
+  syncQuestProgressPeriods() {
+    for (const section of ["daily", "weekly"]) {
+      const quest = this.quests?.[section];
+      if (!quest) continue;
+      if (this.questProgress[section].period !== quest.period) {
+        this.questProgress[section] = { period: quest.period, progress: {}, claimed: {} };
+      }
+    }
+    this.saveQuestProgress();
+  }
+
+  /** Итоги забега → прогресс квестов. Вызывается только для честных забегов. */
+  recordQuestRun(stats) {
+    if (!this.quests) {
+      // сеть могла ещё не ответить: набор всё равно детерминирован, поэтому
+      // прогресс за забег не теряется и совпадёт с облачным
+      const now = new Date();
+      this.quests = { daily: generateDaily(now), weekly: generateWeekly(now) };
+      this.syncQuestProgressPeriods();
+    }
+    const metrics = {
+      score: Math.max(0, Math.floor(Number(stats?.score) || 0)),
+      jumped: Math.max(0, Math.floor(Number(stats?.jumped) || 0)),
+      slid: Math.max(0, Math.floor(Number(stats?.slid) || 0)),
+      nukes: Math.max(0, Math.floor(Number(stats?.nukes) || 0)),
+      roof: stats?.roofDone ? 1 : 0,
+      sewer: stats?.sewerDone ? 1 : 0,
+    };
+    const before = this.claimableQuests();
+    const changed = applyRunToProgress(this.questProgress, this.quests, metrics);
+    if (changed) this.saveQuestProgress();
+    this.refreshQuestBadge();
+    if (this.questsOpen) this.renderQuests();
+    if (changed && this.claimableQuests() > before && this.state === "gameover") {
+      this.toast("Квест выполнен! Награда ждёт в разделе «Квесты»");
+    }
+  }
+
+  /** Сколько квестов выполнено, но ещё не забрано. */
+  claimableQuests() {
+    let count = 0;
+    for (const section of ["daily", "weekly"]) {
+      const quest = this.quests?.[section];
+      const state = this.questProgress?.[section];
+      if (!quest || !state || state.period !== quest.period) continue;
+      for (const item of quest.items) {
+        if (state.claimed[item.id]) continue;
+        if ((Number(state.progress[item.id]) || 0) >= item.target) count += 1;
+      }
+    }
+    return count;
+  }
+
+  refreshQuestBadge() {
+    const count = this.claimableQuests();
+    this.dom.questBadges?.forEach((badge) => {
+      badge.textContent = String(count);
+      badge.hidden = count <= 0;
+    });
+  }
+
+  async openQuestsModal() {
+    const modal = this.dom.questsModal;
+    if (!modal) return;
+    this.questsOpen = true;
+    if (this.questsHideTimer) {
+      window.clearTimeout(this.questsHideTimer);
+      this.questsHideTimer = 0;
+    }
+    if (modal.hidden) {
+      modal.hidden = false;
+      requestAnimationFrame(() => modal.classList.add("in"));
+    } else {
+      modal.classList.add("in");
+    }
+    this.renderQuests();
+    await this.refreshQuests();
+  }
+
+  closeQuestsModal() {
+    this.questsOpen = false;
+    const modal = this.dom.questsModal;
+    if (!modal) return;
+    modal.classList.remove("in");
+    this.questsHideTimer = window.setTimeout(() => {
+      if (!this.questsOpen) modal.hidden = true;
+    }, 220);
+  }
+
+  /** «Осталось 5 ч 12 мин» — без секунд, чтобы строка не дёргалась. */
+  questTimeText(ms) {
+    const total = Math.max(0, Math.floor(ms / 1000));
+    const days = Math.floor(total / 86400);
+    const hours = Math.floor((total % 86400) / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    if (days > 0) return `${days} д ${hours} ч`;
+    if (hours > 0) return `${hours} ч ${minutes} мин`;
+    return `${Math.max(1, minutes)} мин`;
+  }
+
+  renderQuests() {
+    const sections = [
+      ["daily", this.dom.questsDaily, this.dom.questsDailyPeriod, this.dom.questsDailyTimer],
+      ["weekly", this.dom.questsWeekly, this.dom.questsWeeklyPeriod, this.dom.questsWeeklyTimer],
+    ];
+    const now = new Date();
+    for (const [section, host, periodEl, timerEl] of sections) {
+      if (!host) continue;
+      host.textContent = "";
+      const quest = this.quests?.[section];
+      if (periodEl) periodEl.textContent = quest ? periodLabel(section, quest.period) : "—";
+      if (timerEl) {
+        timerEl.textContent = quest
+          ? `осталось ${this.questTimeText(periodTimeLeft(section, now))}`
+          : "";
+      }
+      if (!quest) {
+        const empty = document.createElement("div");
+        empty.className = "quest-empty";
+        empty.textContent = "Квесты загружаются…";
+        host.append(empty);
+        continue;
+      }
+      const state = this.questProgress[section];
+      for (const item of quest.items) {
+        host.append(this.buildQuestCard(section, item, state));
+      }
+    }
+    if (this.dom.questsStatus) {
+      this.dom.questsStatus.textContent = this.leaderboard.enabled
+        ? "Набор общий для всех: он обновляется, когда первый игрок входит в игру в новый день или неделю."
+        : "Облако не подключено — задания и прогресс хранятся на этом устройстве.";
+    }
+  }
+
+  buildQuestCard(section, item, state) {
+    const progress = Math.min(item.target, Number(state?.progress[item.id]) || 0);
+    const done = progress >= item.target;
+    const claimed = Boolean(state?.claimed[item.id]);
+
+    const card = document.createElement("article");
+    card.className = "quest-card";
+    card.classList.toggle("done", done && !claimed);
+    card.classList.toggle("claimed", claimed);
+
+    const icon = document.createElement("span");
+    icon.className = "quest-icon";
+    icon.textContent = questIcon(item.id);
+
+    const main = document.createElement("div");
+    main.className = "quest-main";
+    const title = document.createElement("b");
+    title.textContent = questTitle(item.id, item.target);
+    const bar = document.createElement("div");
+    bar.className = "quest-bar";
+    const fill = document.createElement("i");
+    fill.style.width = `${Math.round((progress / item.target) * 100)}%`;
+    bar.append(fill);
+    const meta = document.createElement("span");
+    meta.className = "quest-meta";
+    meta.textContent = `${formatNumber(progress)} / ${formatNumber(item.target)} · награда ${formatNumber(questReward(item.id))} монет`;
+    main.append(title, bar, meta);
+
+    const action = document.createElement("button");
+    action.type = "button";
+    action.className = "btn btn-sm quest-claim";
+    if (claimed) {
+      action.classList.add("btn-ghost");
+      action.textContent = "Собрано";
+      action.disabled = true;
+    } else if (done) {
+      action.classList.add("btn-primary");
+      action.dataset.action = "quest-claim";
+      action.dataset.section = section;
+      action.dataset.quest = item.id;
+      action.textContent = "Собрать!";
+    } else {
+      action.classList.add("btn-ghost");
+      action.textContent = "Собрать!";
+      action.disabled = true;
+    }
+    card.append(icon, main, action);
+    return card;
+  }
+
+  claimQuest(section, id) {
+    const quest = this.quests?.[section];
+    const state = this.questProgress?.[section];
+    if (!quest || !state || state.period !== quest.period) return;
+    const item = quest.items.find((row) => row.id === id);
+    if (!item || state.claimed[id]) return;
+    if ((Number(state.progress[id]) || 0) < item.target) {
+      this.toast("Квест ещё не выполнен");
+      return;
+    }
+    const reward = questReward(id);
+    state.claimed[id] = true;
+    this.profile.addCoins(reward);
+    this.saveQuestProgress();
+    this.audio.sfx("record");
+    this.toast(`Квест собран · +${formatNumber(reward)} монет`);
+    this.renderQuests();
+    this.refreshQuestBadge();
+    this.syncProfileUI();
+  }
+
+  /* ================================================================ */
   /*  Заявки в команду                                                 */
   /* ================================================================ */
 
@@ -4512,8 +4978,8 @@ export class App {
 
   /**
    * Номера кнопок меню считаются по фактически видимым кнопкам: у обычного
-   * игрока это «Отзывы & заявки» (06), у olegus202 к ней добавляются
-   * админ-панель и «Заявки» — нумерация идёт без дыр.
+   * игрока это «🎯 Квесты» (06) и «Отзывы & заявки» (07), у olegus202 к ним
+   * добавляются админ-панель и «Заявки» — нумерация идёт без дыр.
    */
   syncMenuIndexes() {
     const menu = this.dom.menuActions;

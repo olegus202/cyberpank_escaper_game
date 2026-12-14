@@ -2788,6 +2788,7 @@ export class World {
 
     let support = this.roofMode ? -Infinity : 0;
     let hit = null;
+    const cleared = [];
 
     for (const o of this.obstacles) {
       if (o.noCollide) continue;
@@ -2813,6 +2814,18 @@ export class World {
       } else if (pyMin < o.top - 0.01 && pyMax > o.bottom + 0.01) {
         hit = o;
         break;
+      } else if (!o.platform && !o.lethal && !o.questCounted && o.top > 0.05) {
+        // Препятствие разминулось с игроком по высоте: это честно
+        // перепрыгнутое (сверху) или пройденное подкатом (снизу) препятствие.
+        // Платформы, ямы и турели в квесты не идут, а объект считается
+        // только один раз — окно перекрытия длится несколько кадров.
+        if (!player.grounded && o.top <= 1.3 && pyMin >= o.top - 0.02) {
+          o.questCounted = "jump";
+          cleared.push("jump");
+        } else if (o.bottom >= 1.3 && player.sliding > 0 && pyMax <= o.bottom + 0.02) {
+          o.questCounted = "slide";
+          cleared.push("slide");
+        }
       }
     }
 
@@ -2831,7 +2844,7 @@ export class World {
       }
     }
 
-    return { support, hit };
+    return { support, hit, cleared };
   }
 
   collectCoins(player, magnet = false, double = false) {
