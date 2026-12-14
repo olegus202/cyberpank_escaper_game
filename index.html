@@ -54,6 +54,9 @@
             <button class="btn btn-admin" data-action="open-admin" type="button" hidden>
               <span class="btn-index">07</span><span>🕹️ Админ-панель</span>
             </button>
+            <button class="btn btn-dev" id="moderation-open" data-action="open-moderation" type="button" hidden>
+              <span class="btn-index">08</span><span>🛡️ Модерация</span>
+            </button>
             <button
               class="btn btn-dev"
               id="requests-open"
@@ -773,64 +776,102 @@
             </p>
             <div class="admin-actions">
               <button class="btn btn-ghost btn-xs" type="button" data-action="open-leaderboard-editor">Редактор лидербордов</button>
+              <button class="btn btn-ghost btn-xs" id="admin-mod-open" type="button" data-action="open-moderation" hidden>🛡️ Панель модерации</button>
               <button class="btn btn-ghost btn-xs" id="admin-requests-btn" type="button" data-action="open-requests" hidden>📨 Заявки в команду</button>
-            </div>
-          </div>
-
-          <div class="editor-section" id="admin-moderation-section" hidden>
-            <div class="editor-section-title">Модерация игроков</div>
-            <p class="editor-note">
-              Переименование переносит аккаунт и рекорды на новый позывной
-              (пароль остаётся прежним). Предупреждение игрок увидит один раз,
-              бан блокирует запуск забега и отправку результатов. Доступно
-              только с аккаунта <b>olegus202</b>.
-            </p>
-            <label class="editor-field">
-              <span>Позывной игрока</span>
-              <input
-                id="admin-mod-player"
-                type="text"
-                list="admin-mod-names"
-                placeholder="Ник из таблицы…"
-                autocomplete="off"
-              />
-              <datalist id="admin-mod-names"></datalist>
-            </label>
-            <div class="admin-actions">
-              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-mod-check">Проверить</button>
-              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-mod-refresh">Обновить список</button>
-            </div>
-            <div class="le-status" id="admin-mod-status"></div>
-            <label class="editor-field">
-              <span>Новый позывной</span>
-              <input
-                id="admin-mod-rename"
-                type="text"
-                placeholder="Новое имя"
-                autocomplete="off"
-              />
-            </label>
-            <div class="admin-actions">
-              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-mod-rename">Переименовать</button>
-            </div>
-            <label class="editor-field">
-              <span>Текст предупреждения / бана</span>
-              <textarea
-                id="admin-mod-text"
-                rows="3"
-                placeholder="Текст, который увидит игрок"
-              ></textarea>
-            </label>
-            <div class="admin-actions">
-              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-mod-warn">⚠ Предупредить</button>
-              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-mod-ban">⛔ Забанить</button>
-              <button class="btn btn-ghost btn-xs" type="button" data-action="admin-mod-unban">✅ Разбанить</button>
             </div>
           </div>
         </div>
 
         <div class="panel-actions">
           <button class="btn btn-primary" type="button" data-action="close-admin">Закрыть</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= МОДЕРАЦИЯ ИГРОКОВ ================= -->
+    <div class="modal" id="moderation-modal" hidden>
+      <div class="panel editor-panel moderation-panel" role="dialog" aria-modal="true" aria-labelledby="mod-title">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker">MODERATION // OWNER</span>
+            <h2 id="mod-title">Модерация игроков</h2>
+          </div>
+          <div class="panel-mark">🛡️</div>
+        </header>
+
+        <div class="editor-scroll">
+          <div class="editor-section">
+            <div class="editor-section-title">Игрок</div>
+            <div class="mod-search-row">
+              <input
+                id="mod-player"
+                type="text"
+                list="mod-names"
+                placeholder="Позывной игрока…"
+                maxlength="16"
+                autocomplete="off"
+              />
+              <datalist id="mod-names"></datalist>
+              <button class="btn btn-ghost btn-xs" type="button" data-action="mod-check">Проверить</button>
+              <button class="btn btn-ghost btn-xs" type="button" data-action="mod-refresh">Обновить</button>
+            </div>
+            <div class="le-status" id="mod-status">Выберите игрока из списка ниже или введите позывной.</div>
+          </div>
+
+          <div class="editor-section">
+            <div class="editor-section-title">Игроки</div>
+            <div class="mod-list" id="mod-list"></div>
+          </div>
+
+          <div class="editor-section">
+            <div class="editor-section-title">Переименование</div>
+            <label class="editor-field">
+              <span>Новое имя</span>
+              <input id="mod-rename" type="text" placeholder="2–16 символов" maxlength="16" autocomplete="off" />
+            </label>
+            <p class="editor-note">
+              Аккаунт с тем же паролем и рекорды переезжают на новое имя, старая
+              строка пропадает из таблицы. Игрок получит новый позывной при
+              следующем входе — вручную ничего вводить не нужно.
+            </p>
+            <div class="mod-force" id="mod-force" hidden>
+              <p class="editor-note" id="mod-force-note"></p>
+              <button class="btn btn-ghost btn-xs" type="button" data-action="mod-rename-force">
+                Забрать имя всё равно
+              </button>
+            </div>
+            <div class="admin-actions">
+              <button class="btn btn-primary btn-xs" type="button" data-action="mod-rename">Переименовать</button>
+            </div>
+          </div>
+
+          <div class="editor-section">
+            <div class="editor-section-title">Предупреждение</div>
+            <label class="editor-field">
+              <span>Текст предупреждения</span>
+              <textarea id="mod-warn-text" rows="3" placeholder="Что игрок увидит при входе…"></textarea>
+            </label>
+            <div class="admin-actions">
+              <button class="btn btn-ghost btn-xs" type="button" data-action="mod-warn">⚠ Выдать</button>
+              <button class="btn btn-ghost btn-xs" type="button" data-action="mod-warn-clear">Снять</button>
+            </div>
+          </div>
+
+          <div class="editor-section">
+            <div class="editor-section-title">Бан</div>
+            <label class="editor-field">
+              <span>Причина / текст бана</span>
+              <textarea id="mod-ban-text" rows="3" placeholder="Игрок увидит этот текст при попытке играть…"></textarea>
+            </label>
+            <div class="admin-actions">
+              <button class="btn btn-ghost btn-xs mod-danger" type="button" data-action="mod-ban">⛔ Забанить</button>
+              <button class="btn btn-ghost btn-xs" type="button" data-action="mod-unban">✅ Разбанить</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-actions">
+          <button class="btn btn-primary" type="button" data-action="close-moderation">Закрыть</button>
         </div>
       </div>
     </div>

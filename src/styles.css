@@ -1678,6 +1678,56 @@ input[type="range"]::-moz-range-thumb {
   border: 1px dashed rgba(77, 243, 255, 0.16);
 }
 .notice-text { white-space: pre-wrap; word-break: break-word; }
+
+/* ---------- модерация: отдельная панель ---------- */
+.moderation-panel { width: min(720px, 100%); }
+.mod-search-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.mod-search-row input {
+  flex: 1 1 200px; min-width: 0; padding: 9px 11px;
+  font-family: var(--font-display); font-size: 12px; letter-spacing: 0.06em;
+  color: #fff; background: rgba(4, 6, 16, 0.86);
+  border: 1px solid rgba(77, 243, 255, 0.22); outline: none;
+}
+.mod-search-row input:focus {
+  border-color: var(--cyan); box-shadow: 0 0 12px rgba(77, 243, 255, 0.14);
+}
+.mod-list {
+  display: grid; gap: 4px; margin-top: 6px;
+  max-height: 208px; overflow-y: auto; padding-right: 4px;
+}
+.mod-row {
+  display: flex; align-items: center; gap: 10px;
+  width: 100%; padding: 8px 10px; text-align: left; cursor: pointer;
+  font: inherit; color: var(--text);
+  background: rgba(4, 6, 16, 0.5);
+  border: 1px solid rgba(77, 243, 255, 0.12);
+}
+.mod-row:hover { border-color: rgba(77, 243, 255, 0.4); background: rgba(9, 16, 32, 0.72); }
+.mod-row.is-active {
+  border-color: rgba(255, 207, 77, 0.62);
+  box-shadow: inset 0 0 0 1px rgba(255, 207, 77, 0.18);
+}
+.mod-row-name {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--font-display); font-size: 12px; letter-spacing: 0.07em; color: #fff;
+}
+.mod-row-score {
+  font-family: var(--font-display); font-size: 11px; letter-spacing: 0.06em; color: var(--muted);
+}
+.mod-row-flags { display: inline-flex; gap: 3px; }
+.mod-flag { font-size: 11px; line-height: 1; }
+.mod-empty {
+  padding: 14px; text-align: center; font-size: 12px; color: var(--muted);
+  border: 1px dashed rgba(77, 243, 255, 0.16);
+}
+.mod-force {
+  margin-top: 8px; padding: 9px 10px;
+  border: 1px solid rgba(255, 92, 92, 0.4);
+  background: rgba(52, 8, 14, 0.5);
+}
+.mod-force .editor-note { margin: 0 0 8px; }
+.mod-danger { color: #ff8f8f; border-color: rgba(255, 92, 92, 0.4); }
+.mod-danger:hover { border-color: rgba(255, 92, 92, 0.75); }
 .skin-card.admin-active {
   border-color: rgba(255, 207, 77, 0.7);
   box-shadow: inset 0 0 0 1px rgba(255, 207, 77, 0.24), 0 0 22px rgba(255, 207, 77, 0.14);

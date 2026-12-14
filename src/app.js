@@ -177,6 +177,8 @@ export class App {
     // модерация: предупреждение/бан текущего игрока и карта правок
     this.moderation = null;
     this.moderationMap = null;
+    this.moderationList = [];
+    this.moderationForce = null;
     this.moderationLoading = false;
     this.moderationChecked = false;
     this.noticeData = null;
@@ -365,12 +367,18 @@ export class App {
       rqStatus: document.getElementById("rq-status"),
       adminRequestsBtn: document.getElementById("admin-requests-btn"),
       adminScore: document.getElementById("admin-score"),
-      adminModSection: document.getElementById("admin-moderation-section"),
-      adminModPlayer: document.getElementById("admin-mod-player"),
-      adminModNames: document.getElementById("admin-mod-names"),
-      adminModRename: document.getElementById("admin-mod-rename"),
-      adminModText: document.getElementById("admin-mod-text"),
-      adminModStatus: document.getElementById("admin-mod-status"),
+      adminModBtn: document.getElementById("admin-mod-open"),
+      moderationOpen: document.getElementById("moderation-open"),
+      moderationModal: document.getElementById("moderation-modal"),
+      modPlayer: document.getElementById("mod-player"),
+      modNames: document.getElementById("mod-names"),
+      modList: document.getElementById("mod-list"),
+      modStatus: document.getElementById("mod-status"),
+      modRename: document.getElementById("mod-rename"),
+      modForce: document.getElementById("mod-force"),
+      modForceNote: document.getElementById("mod-force-note"),
+      modWarnText: document.getElementById("mod-warn-text"),
+      modBanText: document.getElementById("mod-ban-text"),
       feedbackModal: document.getElementById("feedback-modal"),
       reviewsModal: document.getElementById("reviews-modal"),
       reviewsList: document.getElementById("reviews-list"),
@@ -534,6 +542,8 @@ export class App {
     this.dom.ceSearch?.addEventListener("input", () => this.filterChangelogEditor());
     this.dom.seSearch?.addEventListener("input", () => this.renderSkinEditorList());
     this.dom.leSearch?.addEventListener("input", () => this.filterLeaderboardEditor());
+    this.dom.modPlayer?.addEventListener("input", () => this.clearModerationForce());
+    this.dom.modRename?.addEventListener("input", () => this.clearModerationForce());
 
     // --- редакторы/панели: клик по фону и Esc закрывают окно ---
     [
@@ -545,6 +555,7 @@ export class App {
       [this.dom.requestsModal, () => this.closeRequestsModal()],
       [this.dom.feedbackModal, () => this.closeFeedbackModal()],
       [this.dom.reviewsModal, () => this.closeReviewsModal()],
+      [this.dom.moderationModal, () => this.closeModerationModal()],
       [this.dom.noticeModal, () => this.closeNotice()],
     ].forEach(([modal, close]) => {
       if (!modal) return;
@@ -623,22 +634,37 @@ export class App {
       case "admin-score-apply":
         this.applyAdminScore();
         break;
-      case "admin-mod-refresh":
+      case "open-moderation":
+        this.openModerationModal();
+        break;
+      case "close-moderation":
+        this.closeModerationModal();
+        break;
+      case "mod-refresh":
         this.loadModerationPanel(true);
         break;
-      case "admin-mod-check":
+      case "mod-check":
         this.checkModerationTarget();
         break;
-      case "admin-mod-rename":
-        this.moderateRename();
+      case "mod-select":
+        if (button?.dataset.player) this.selectModerationPlayer(button.dataset.player);
         break;
-      case "admin-mod-warn":
-        this.moderateWarning();
+      case "mod-rename":
+        this.moderateRename(false);
         break;
-      case "admin-mod-ban":
+      case "mod-rename-force":
+        this.moderateRename(true);
+        break;
+      case "mod-warn":
+        this.moderateWarning(true);
+        break;
+      case "mod-warn-clear":
+        this.moderateWarning(false);
+        break;
+      case "mod-ban":
         this.moderateBan(true);
         break;
-      case "admin-mod-unban":
+      case "mod-unban":
         this.moderateBan(false);
         break;
       case "open-leaderboard-editor":
@@ -915,6 +941,8 @@ export class App {
       this.showBanNotice();
       return;
     }
+    // позывной могли изменить, пока игра была закрыта
+    if (this.leaderboard.enabled) this.adoptRenameIfAny();
     this.audio.resume();
     if (!this.audio.musicOn) this.audio.startMusic();
     this.transition(() => {
@@ -940,6 +968,7 @@ export class App {
         this.showBanNotice();
         return;
       }
+      if (this.leaderboard.enabled) this.adoptRenameIfAny();
       this.transition(() => {
         this.prepareRunScoring();
         this.active = this.game;
@@ -1182,6 +1211,9 @@ export class App {
 
     const enabled = this.leaderboard.enabled;
     if (enabled) {
+      // игрока могли переименовать, пока он бежал: подхватываем имя до
+      // отправки, иначе результат ушёл бы под старым ником
+      await this.adoptRenameIfAny();
       box.hidden = false;
       box.className = "over-online";
       text.textContent = "Отправка результата…";
@@ -2864,7 +2896,18 @@ export class App {
       return;
     }
 
-    const row = res.row;
+    let row = res.row;
+    // аккаунт мог переехать на новое имя после переименования: подхватываем
+    // его до вопроса о пароле, иначе игроку предложили бы «задать пароль»
+    if (!row) {
+      const next = await this.adoptRenameIfAny();
+      if (!this.accountModal) return;
+      if (next) {
+        const retry = await this.leaderboard.account(next);
+        if (!this.accountModal) return;
+        row = retry.row || null;
+      }
+    }
     const hasPass = Boolean(row && row.passHash);
     let target = mode;
 
@@ -3422,13 +3465,12 @@ export class App {
       }
     }
     if (this.dom.adminDevSection) this.dom.adminDevSection.hidden = !dev;
-    if (this.dom.adminRequestsBtn) {
-      this.dom.adminRequestsBtn.hidden = !this.isOlegus202();
-    }
     const owner = this.isOlegus202();
-    if (this.dom.adminModSection) {
-      this.dom.adminModSection.hidden = !owner;
-      if (owner && !this.moderationMap) this.loadModerationPanel(false);
+    if (this.dom.adminRequestsBtn) {
+      this.dom.adminRequestsBtn.hidden = !owner;
+    }
+    if (this.dom.adminModBtn) {
+      this.dom.adminModBtn.hidden = !owner;
     }
     if (this.dom.adminRunCounts) this.dom.adminRunCounts.checked = this.devRunCounts;
   }
@@ -3493,55 +3535,207 @@ export class App {
   }
 
   /* ================================================================ */
-  /*  Модерация: переименование, предупреждения, баны (olegus202)       */
+  /*  Модерация: отдельная панель (только olegus202)                   */
   /* ================================================================ */
 
+  openModerationModal() {
+    if (!this.isOlegus202()) {
+      this.toast("Панель модерации доступна только olegus202");
+      return;
+    }
+    const modal = this.dom.moderationModal;
+    if (!modal) return;
+    this.moderationForce = null;
+    if (this.dom.modForce) this.dom.modForce.hidden = true;
+    if (modal.hidden) {
+      modal.hidden = false;
+      requestAnimationFrame(() => modal.classList.add("in"));
+    } else {
+      modal.classList.add("in");
+    }
+    this.loadModerationPanel(false);
+    window.setTimeout(() => this.dom.modPlayer?.focus(), 80);
+  }
+
+  closeModerationModal() {
+    const modal = this.dom.moderationModal;
+    if (!modal) return;
+    modal.classList.remove("in");
+    this.moderationForce = null;
+    window.setTimeout(() => {
+      if (!modal.classList.contains("in")) modal.hidden = true;
+    }, 220);
+  }
+
   moderationTargetName() {
-    const raw = String(this.dom.adminModPlayer?.value || "").trim();
-    const name = sanitizeName(raw);
+    const name = sanitizeName(this.dom.modPlayer?.value || "");
     if (!isValidName(name)) {
-      this.toast("Введите корректный позывной (2–16 символов)");
+      this.toast("Выберите игрока из списка или введите позывной (2–16 символов)");
       return "";
     }
     return name;
   }
 
+  moderationEntry(name) {
+    return this.moderationMap?.players?.[playerKey(name)] || null;
+  }
+
+  showModerationStatus(text) {
+    if (this.dom.modStatus) this.dom.modStatus.textContent = text;
+  }
+
+  clearModerationForce() {
+    if (!this.moderationForce) return;
+    this.moderationForce = null;
+    if (this.dom.modForce) this.dom.modForce.hidden = true;
+  }
+
+  async selectModerationPlayer(name) {
+    if (this.dom.modPlayer) this.dom.modPlayer.value = name;
+    this.moderationForce = null;
+    if (this.dom.modForce) this.dom.modForce.hidden = true;
+    const entry = this.moderationEntry(name);
+    if (this.dom.modWarnText) this.dom.modWarnText.value = entry?.warning?.text || "";
+    if (this.dom.modBanText) this.dom.modBanText.value = entry?.ban?.text || "";
+    this.renderModerationList();
+    this.renderModerationDetails();
+  }
+
+  checkModerationTarget() {
+    this.renderModerationList();
+    this.renderModerationDetails();
+  }
+
+  /** Список игроков: строки таблицы + те, у кого уже есть предупреждение/бан. */
   async loadModerationPanel(showToast = false) {
     if (!this.isOlegus202() || this.moderationLoading) return;
     this.moderationLoading = true;
-    const [modRes, topRes] = await Promise.all([
+    const [modRes, topRes, overridesRes] = await Promise.all([
       this.leaderboard.content("moderation"),
-      this.leaderboard.top(100, "score", { raw: true }),
+      this.leaderboard.top(120, "score", { raw: true }),
+      this.leaderboard.content("leaderboard"),
     ]);
     this.moderationLoading = false;
     if (!this.isOlegus202()) return;
     this.moderationMap = normalizeModeration(modRes.ok ? modRes.value : null);
-    if (this.dom.adminModNames) {
-      this.dom.adminModNames.textContent = "";
-      const names = (topRes.scores || []).map((row) => row.name).filter(Boolean);
-      for (const name of names) {
+
+    // строки, скрытые после переименования, в списке не показываем
+    const overrides = overridesRes.ok ? overridesRes.value : null;
+    const hidden = new Map();
+    if (overrides && typeof overrides === "object" && !Array.isArray(overrides)) {
+      for (const [rawKey, patch] of Object.entries(overrides)) {
+        if (patch && typeof patch === "object" && patch.deleted) {
+          hidden.set(playerKey(rawKey), patch.ts);
+        }
+      }
+    }
+    const players = new Map();
+    for (const row of topRes.scores || []) {
+      const name = sanitizeName(row?.name || "");
+      if (!isValidName(name)) continue;
+      const key = playerKey(name);
+      if (hidden.has(key)) {
+        const ts = hidden.get(key);
+        if (ts === undefined || Number(row?.ts || 0) === Number(ts)) continue;
+      }
+      players.set(key, { key, name, score: Number(row?.score) || 0 });
+    }
+    for (const key of Object.keys(this.moderationMap.players)) {
+      if (!players.has(key)) players.set(key, { key, name: key, score: 0 });
+    }
+    this.moderationList = [...players.values()].sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+    this.renderModerationList();
+
+    if (this.dom.modNames) {
+      this.dom.modNames.textContent = "";
+      for (const row of this.moderationList) {
         const option = document.createElement("option");
-        option.value = name;
-        this.dom.adminModNames.append(option);
+        option.value = row.name;
+        this.dom.modNames.append(option);
       }
     }
     if (showToast) this.toast("Список игроков обновлён");
-    this.checkModerationTarget();
+    this.renderModerationDetails();
   }
 
-  checkModerationTarget() {
-    if (!this.dom.adminModStatus) return;
-    const name = sanitizeName(this.dom.adminModPlayer?.value || "");
-    if (!isValidName(name)) {
-      this.dom.adminModStatus.textContent = "Введите позывной игрока.";
+  modFlag(kind) {
+    const el = document.createElement("span");
+    el.className = `mod-flag ${kind}`;
+    el.textContent = kind === "ban" ? "⛔" : "⚠";
+    el.title = kind === "ban" ? "Забанен" : "Есть предупреждение";
+    return el;
+  }
+
+  renderModerationList() {
+    const host = this.dom.modList;
+    if (!host) return;
+    host.textContent = "";
+    if (!this.moderationList.length) {
+      const empty = document.createElement("div");
+      empty.className = "mod-empty";
+      empty.textContent = "Пока нет игроков с результатами.";
+      host.append(empty);
       return;
     }
-    const entry = this.moderationMap?.players?.[playerKey(name)];
+    const selected = playerKey(this.dom.modPlayer?.value || "");
+    for (const row of this.moderationList) {
+      const entry = this.moderationEntry(row.name);
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "mod-row";
+      item.dataset.action = "mod-select";
+      item.dataset.player = row.name;
+      if (row.key === selected) item.classList.add("is-active");
+
+      const name = document.createElement("span");
+      name.className = "mod-row-name";
+      name.textContent = row.name;
+
+      const score = document.createElement("span");
+      score.className = "mod-row-score";
+      score.textContent = formatNumber(row.score || 0);
+
+      const flags = document.createElement("span");
+      flags.className = "mod-row-flags";
+      if (entry?.warning) flags.append(this.modFlag("warning"));
+      if (entry?.ban) flags.append(this.modFlag("ban"));
+
+      item.append(name, score, flags);
+      host.append(item);
+    }
+  }
+
+  renderModerationDetails() {
+    const status = this.dom.modStatus;
+    if (!status) return;
+    const name = sanitizeName(this.dom.modPlayer?.value || "");
+    if (!isValidName(name)) {
+      status.textContent = "Выберите игрока из списка ниже или введите позывной.";
+      return;
+    }
+    const entry = this.moderationEntry(name);
+    const row = this.moderationList.find((item) => item.key === playerKey(name));
     const parts = [`Игрок: ${name}.`];
-    if (entry?.warning) parts.push(`Предупреждение: ${entry.warning.text}`);
-    if (entry?.ban) parts.push(`БАН: ${entry.ban.text}`);
-    if (!entry?.warning && !entry?.ban) parts.push("Активных предупреждений и банов нет.");
-    this.dom.adminModStatus.textContent = parts.join(" ");
+    if (row) parts.push(`Рекорд: ${formatNumber(row.score || 0)}.`);
+    parts.push(entry?.warning ? `Предупреждение: ${entry.warning.text}` : "Предупреждения нет.");
+    parts.push(entry?.ban ? `БАН: ${entry.ban.text}` : "Бан не выдан.");
+    status.textContent = parts.join(" ");
+  }
+
+  updateModerationForceBox() {
+    const box = this.dom.modForce;
+    if (!box) return;
+    if (!this.moderationForce) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    if (this.dom.modForceNote) {
+      const { from, to, accountBusy, scoreBusy } = this.moderationForce;
+      const what = accountBusy && scoreBusy ? "аккаунт и рекорд" : accountBusy ? "аккаунт" : "рекорд";
+      this.dom.modForceNote.textContent =
+        `Имя «${to}» принадлежит другому игроку (${what}). Забрать имя можно только вместе с данными: ${from} займёт его.`;
+    }
   }
 
   async saveModerationMap(map) {
@@ -3552,30 +3746,40 @@ export class App {
       return false;
     }
     this.moderationMap = clean;
-    this.checkModerationTarget();
+    this.renderModerationDetails();
+    this.renderModerationList();
     return true;
   }
 
-  async moderateWarning() {
+  async moderateWarning(active) {
     if (!this.isOlegus202()) return;
     const name = this.moderationTargetName();
     if (!name) return;
-    const text = String(this.dom.adminModText?.value || "").trim();
-    if (!text) {
-      this.toast("Введите текст предупреждения");
-      return;
-    }
     const key = playerKey(name);
     const map = normalizeModeration(this.moderationMap);
-    const entry = map.players[key] || {};
-    entry.warning = {
-      id: `w-${Date.now().toString(36)}`,
-      text,
-      ts: Date.now(),
-    };
-    map.players[key] = entry;
+    if (active) {
+      const text = String(this.dom.modWarnText?.value || "").trim();
+      if (!text) {
+        this.toast("Введите текст предупреждения");
+        return;
+      }
+      const entry = map.players[key] || {};
+      entry.warning = {
+        id: `w-${Date.now().toString(36)}`,
+        text,
+        ts: Date.now(),
+      };
+      map.players[key] = entry;
+    } else if (map.players[key]?.warning) {
+      delete map.players[key].warning;
+      if (!Object.keys(map.players[key]).length) delete map.players[key];
+    } else {
+      this.toast(`${name}: активного предупреждения нет`);
+      return;
+    }
     if (await this.saveModerationMap(map)) {
-      this.toast(`Предупреждение выдано: ${name}`);
+      if (!active && this.dom.modWarnText) this.dom.modWarnText.value = "";
+      this.toast(active ? `Предупреждение выдано: ${name}` : `Предупреждение снято: ${name}`);
     }
   }
 
@@ -3583,10 +3787,14 @@ export class App {
     if (!this.isOlegus202()) return;
     const name = this.moderationTargetName();
     if (!name) return;
+    if (active && playerKey(name) === "olegus202") {
+      this.toast("Нельзя забанить владельца проекта");
+      return;
+    }
     const key = playerKey(name);
     const map = normalizeModeration(this.moderationMap);
     if (active) {
-      const text = String(this.dom.adminModText?.value || "").trim();
+      const text = String(this.dom.modBanText?.value || "").trim();
       if (!text) {
         this.toast("Введите текст бана — игрок его увидит");
         return;
@@ -3594,41 +3802,71 @@ export class App {
       const entry = map.players[key] || {};
       entry.ban = { text, ts: Date.now(), by: "olegus202" };
       map.players[key] = entry;
-    } else if (map.players[key]) {
+    } else if (map.players[key]?.ban) {
       delete map.players[key].ban;
       if (!Object.keys(map.players[key]).length) delete map.players[key];
+    } else {
+      this.toast(`${name}: бана нет`);
+      return;
     }
     if (await this.saveModerationMap(map)) {
+      if (!active && this.dom.modBanText) this.dom.modBanText.value = "";
       this.toast(active ? `Забанен: ${name}` : `Разбанен: ${name}`);
     }
   }
 
-  async moderateRename() {
+  async moderateRename(force = false) {
     if (!this.isOlegus202()) return;
     const from = this.moderationTargetName();
     if (!from) return;
-    const to = sanitizeName(this.dom.adminModRename?.value || "");
+    if (playerKey(from) === "olegus202") {
+      this.toast("Аккаунт olegus202 защищён от переименования");
+      return;
+    }
+    const to = sanitizeName(this.dom.modRename?.value || "");
     if (!isValidName(to)) {
       this.toast("Введите новый позывной (2–16 символов)");
       return;
     }
     if (playerKey(from) === playerKey(to)) {
       this.toast("Это тот же позывной");
+      this.showModerationStatus("Новый позывной совпадает со старым.");
       return;
     }
-    const res = await this.leaderboard.renamePlayer(from, to);
+    if (!force) this.moderationForce = null;
+    if (this.dom.modForce) this.updateModerationForceBox();
+
+    const res = await this.leaderboard.renamePlayer(from, to, { force });
     if (!res.ok) {
+      if (res.reason === "taken") {
+        this.moderationForce = {
+          from,
+          to,
+          accountBusy: Boolean(res.accountBusy),
+          scoreBusy: Boolean(res.scoreBusy),
+        };
+        this.updateModerationForceBox();
+        this.showModerationStatus(
+          `Имя «${to}» уже занято. Если прошлый перенос оборвался — нажмите «Переименовать» ещё раз. ` +
+            "Забрать имя у другого игрока можно кнопкой ниже."
+        );
+        return;
+      }
       const detail =
-        res.reason === "taken"
-          ? "этот позывной уже занят"
+        res.reason === "occupied"
+          ? "облако не разрешает перезаписать чужой рекорд"
           : res.reason === "missing"
             ? "игрок не найден в облаке"
             : res.reason === "off"
               ? "облако не подключено"
-              : res.detail || "нет связи";
+              : res.reason === "invalid"
+                ? "некорректный позывной"
+                : res.detail || "нет связи";
+      this.showModerationStatus(`Не удалось переименовать: ${detail}`);
       this.toast(`Не удалось переименовать: ${detail}`);
       return;
     }
+
     // переносим и запись модерации, чтобы бан/предупреждение не потерялись
     const map = normalizeModeration(this.moderationMap);
     const oldKey = playerKey(from);
@@ -3639,9 +3877,17 @@ export class App {
     }
     map.renames[oldKey] = { name: to, ts: Date.now() };
     await this.saveModerationMap(map);
-    if (this.dom.adminModPlayer) this.dom.adminModPlayer.value = to;
-    if (this.dom.adminModRename) this.dom.adminModRename.value = "";
-    this.toast(`Переименован: ${from} → ${to}`);
+    this.moderationForce = null;
+    if (this.dom.modForce) this.dom.modForce.hidden = true;
+    if (this.dom.modPlayer) this.dom.modPlayer.value = to;
+    if (this.dom.modRename) this.dom.modRename.value = "";
+    this.showModerationStatus(
+      res.mapSaved === false
+        ? `Данные перенесены: ${from} → ${to}. Карта переименований не сохранилась — нажмите «Переименовать» ещё раз, чтобы игрок подхватил имя.`
+        : `Готово: ${from} → ${to}. Игрок получит новое имя при следующем входе.`
+    );
+    this.toast(res.resumed ? `Переименование завершено: ${from} → ${to}` : `Переименован: ${from} → ${to}`);
+    await this.loadModerationPanel(false);
     if (this.state === "records") this.loadRecords();
   }
 
@@ -3653,31 +3899,14 @@ export class App {
     return Boolean(this.moderation?.ban);
   }
 
-  /** Подхватывает переименование из content/renames. Возвращает новое имя. */
-  async adoptRenameIfAny() {
-    if (!this.leaderboard.enabled) return "";
-    const oldKey = playerKey(getName());
-    if (!oldKey) return "";
-    const res = await this.leaderboard.content("renames");
-    if (!res.ok || !res.value || typeof res.value !== "object") return "";
-    const row = res.value[oldKey];
-    if (!row || typeof row !== "object") return "";
-    const next = sanitizeName(row.name || "");
-    if (!isValidName(next) || playerKey(next) === oldKey) return "";
-    setName(next);
-    this.syncPlayerName();
-    this.toast(`Модератор изменил твой позывной: ${next}`);
-    return next;
-  }
-
-  async refreshModeration() {
-    if (!this.leaderboard.enabled || !getName()) return;
+  /** Читает карту переименований: content/moderation + старый content/renames. */
+  async loadRenameMap() {
+    if (!this.leaderboard.enabled) return null;
     const [modRes, renameRes] = await Promise.all([
       this.leaderboard.content("moderation"),
       this.leaderboard.content("renames"),
     ]);
-    if (!modRes.ok && !renameRes.ok) return;
-
+    if (!modRes.ok && !renameRes.ok) return null;
     const mod = normalizeModeration(modRes.ok ? modRes.value : null);
     // карта переименований может лежать и отдельным ключом content/renames
     if (renameRes.ok && renameRes.value && typeof renameRes.value === "object") {
@@ -3689,14 +3918,58 @@ export class App {
         }
       }
     }
+    return mod;
+  }
+
+  /** Разворачивает цепочку A→B→C, если игрока переименовывали несколько раз. */
+  resolveRename(map, startKey) {
+    if (!map || typeof map !== "object") return "";
+    let key = startKey;
+    let name = "";
+    const seen = new Set();
+    for (let i = 0; i < 6; i += 1) {
+      if (!key || seen.has(key)) break;
+      seen.add(key);
+      const row = map[key];
+      if (!row || typeof row !== "object") break;
+      const next = sanitizeName(row.name || "");
+      if (!isValidName(next)) break;
+      const nextKey = playerKey(next);
+      if (nextKey === key) break;
+      name = next;
+      key = nextKey;
+    }
+    return name;
+  }
+
+  /** Подхватывает переименование. Возвращает новое имя или "". */
+  async adoptRenameIfAny() {
+    if (!this.leaderboard.enabled) return "";
+    const oldKey = playerKey(getName());
+    if (!oldKey) return "";
+    const mod = await this.loadRenameMap();
+    if (!mod) return "";
+    const next = this.resolveRename(mod.renames, oldKey);
+    if (!next || playerKey(next) === oldKey) return "";
+    setName(next);
+    if (this.authUnlocked) this.authUser = playerKey(next);
+    this.syncPlayerName();
+    this.toast(`Модератор изменил твой позывной: ${next}`);
+    return next;
+  }
+
+  async refreshModeration() {
+    if (!this.leaderboard.enabled || !getName()) return;
+    const mod = await this.loadRenameMap();
+    if (!mod) return;
 
     const myKey = playerKey(getName());
-    const rename = mod.renames[myKey];
-    if (rename && isValidName(rename.name) && playerKey(rename.name) !== myKey) {
-      setName(rename.name);
-      this.authUser = playerKey(rename.name);
+    const next = this.resolveRename(mod.renames, myKey);
+    if (next && playerKey(next) !== myKey) {
+      setName(next);
+      this.authUser = playerKey(next);
       this.syncPlayerName();
-      this.toast(`Модератор изменил твой позывной: ${rename.name}`);
+      this.toast(`Модератор изменил твой позывной: ${next}`);
       if (this.state === "records") this.loadRecords();
       if (this.state === "shop") this.renderShop();
     }
@@ -4228,10 +4501,12 @@ export class App {
     if (this.dom.applyOpen) this.dom.applyOpen.hidden = false;
     const owner = this.isOlegus202();
     if (this.dom.requestsOpen) this.dom.requestsOpen.hidden = !owner;
+    if (this.dom.moderationOpen) this.dom.moderationOpen.hidden = !owner;
     if (this.dom.requestsCount) {
       this.dom.requestsCount.textContent = String(this.applications.length);
     }
     if (this.dom.adminRequestsBtn) this.dom.adminRequestsBtn.hidden = !owner;
+    if (this.dom.adminModBtn) this.dom.adminModBtn.hidden = !owner;
     this.syncMenuIndexes();
   }
 

@@ -182,7 +182,9 @@ function dedupeByPlayer(list, field = "score") {
  * (а не в самих очках), поэтому обычные правила `scores` не ослабляются:
  * клиент накладывает правку поверх загруженных строк.
  *
- * Формат: { [playerKey]: { deleted: true, name } | { score, record, ... } }.
+ * Формат: { [playerKey]: { deleted: true, ts } | { score, record, ... } }.
+ * Если у `deleted` указан `ts`, скрывается только та самая строка: новую
+ * запись под освободившимся именем это уже не затронет.
  */
 function applyLeaderboardOverrides(scores, overrides) {
   if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) {
@@ -197,7 +199,13 @@ function applyLeaderboardOverrides(scores, overrides) {
     const key = playerKey(rawKey);
     if (!key || !patch || typeof patch !== "object") continue;
     if (patch.deleted) {
-      byPlayer.delete(key);
+      const current = byPlayer.get(key);
+      if (!current) continue;
+      // без ts — скрываем имя целиком (старый формат, редактор), с ts —
+      // только ту самую строку: новая запись под этим ником останется видна
+      if (patch.ts === undefined || Number(current.ts || 0) === Number(patch.ts)) {
+        byPlayer.delete(key);
+      }
       continue;
     }
     const current = byPlayer.get(key);
@@ -216,6 +224,30 @@ function applyLeaderboardOverrides(scores, overrides) {
   }
 
   return [...byPlayer.values()];
+}
+
+function sameAccountIdentity(a, b) {
+  return Boolean(a && b && a.passHash && a.passHash === b.passHash && a.passSalt === b.passSalt);
+}
+
+/** Одна и та же строка рекордов (перенос уже делали и её не меняли). */
+function sameScoreValues(a, b) {
+  if (!a || !b) return false;
+  return (
+    Number(a.score) === Number(b.score) &&
+    Number(a.record) === Number(b.record) &&
+    Number(a.distance) === Number(b.distance) &&
+    Number(a.coins) === Number(b.coins) &&
+    Number(a.chips) === Number(b.chips)
+  );
+}
+
+/** Скрыта ли именно эта строка правкой `content/leaderboard`. */
+function isRowHidden(overrides, key, row) {
+  const patch = overrides && overrides[key];
+  if (!patch || typeof patch !== "object" || !patch.deleted) return false;
+  if (patch.ts === undefined) return true;
+  return Number(row?.ts || 0) === Number(patch.ts);
 }
 
 /** Место игрока в уже отсортированном списке (1-based) или 0. */
@@ -712,64 +744,117 @@ export class Leaderboard {
   }
 
   /**
-   * Переименование игрока модератором: аккаунт (соль и хэш пароля) и строка
-   * рекордов переезжают на новый ключ, старые удаляются. Игрок продолжает
-   * входить новым позывным со старым паролем. Переименование записывается в
-   * `content/renames`, чтобы клиент игрока сам подхватил новое имя.
+   * Переименование игрока модератором. Операция повторяемая: если прошлый
+   * вызов оборвался на середине, новый докончит перенос, а не ответит
+   * «ник занят». С `force` имя забирается у другого игрока (если облако
+   * разрешает перезаписать его строку).
    */
-  async renamePlayer(oldName, newName) {
+  async renamePlayer(oldName, newName, { force = false } = {}) {
     if (!this.backend) return { ok: false, reason: "off" };
     const oldKey = playerKey(oldName);
     const newKey = playerKey(newName);
     if (!oldKey || !newKey) return { ok: false, reason: "invalid" };
     if (oldKey === newKey) return { ok: false, reason: "same" };
     try {
-      const [account, oldScore, takenAccount, takenScore] = await Promise.all([
-        this.backend.account(oldKey),
-        this.backend.best(oldKey),
-        this.backend.account(newKey),
-        this.backend.best(newKey),
-      ]);
+      const [account, oldScore, takenAccount, takenScore, renamesRaw, overridesRaw] =
+        await Promise.all([
+          this.backend.account(oldKey),
+          this.backend.best(oldKey),
+          this.backend.account(newKey),
+          this.backend.best(newKey),
+          this.backend.content("renames").catch(() => null),
+          this.backend.content("leaderboard").catch(() => null),
+        ]);
       if (!account && !oldScore) return { ok: false, reason: "missing" };
-      if (takenAccount || takenScore) return { ok: false, reason: "taken" };
 
-      if (account) await this.backend.writeAccount(newKey, account);
-      if (oldScore) await this.backend.submit({ ...oldScore, name: newName });
-      // правила Firebase не дают удалить строку scores (newData.exists),
-      // поэтому старую строку дополнительно скрываем через content/leaderboard
-      try {
-        const current = await this.backend.content("leaderboard");
-        const overrides = current && typeof current === "object" && !Array.isArray(current) ? current : {};
-        overrides[oldKey] = { deleted: true, name: oldName };
-        await this.backend.setContent("leaderboard", overrides);
-      } catch {
-        /* скрытие — не критично, если облако не дало записать */
-      }
-      try {
-        if (oldScore) await this.backend.deleteScore(oldKey);
-      } catch {
-        /* старую строку скрыли выше */
-      }
-      try {
-        if (account) await this.backend.deleteAccount(oldKey);
-      } catch {
-        /* аккаунт переехал, старую строку можно оставить */
+      const renames =
+        renamesRaw && typeof renamesRaw === "object" && !Array.isArray(renamesRaw) ? renamesRaw : {};
+      const overrides =
+        overridesRaw && typeof overridesRaw === "object" && !Array.isArray(overridesRaw)
+          ? overridesRaw
+          : {};
+
+      // «хвост» прошлого недопереноса: аккаунт/строка на новом ключе — наши же
+      const resumed = playerKey(renames[oldKey]?.name || "") === newKey;
+      const scoreOurs =
+        Boolean(oldScore) && Boolean(takenScore) && sameScoreValues(oldScore, takenScore);
+      // аккаунт уже перенесли и старый удалили — повтор не должен ругаться;
+      // так же чиним «застрявшие» переименования старой версии: аккаунта на
+      // старом имени уже нет, а строка рекордов осталась
+      const accountOurs =
+        Boolean(takenAccount) &&
+        (sameAccountIdentity(account, takenAccount) ||
+          (resumed && scoreOurs) ||
+          (!account && Boolean(oldScore)));
+      const accountBusy = Boolean(takenAccount) && !accountOurs;
+      const scoreBusy = Boolean(takenScore) && !scoreOurs && !isRowHidden(overrides, newKey, takenScore);
+      if ((accountBusy || scoreBusy) && !force) {
+        return { ok: false, reason: "taken", accountBusy, scoreBusy };
       }
 
-      let renames = null;
-      try {
-        renames = await this.backend.content("renames");
-      } catch {
-        renames = null;
+      // 1. аккаунт: пароль и ранг переезжают на новый ключ
+      if (account && !accountOurs) await this.backend.writeAccount(newKey, account);
+      // 2. рекорды: строка переезжает под новый ключ. Поле `player` обязано
+      //    совпадать с ключом (правило Firebase), иначе запись отклоняется
+      //    и переименование застревает на середине.
+      if (oldScore && !scoreOurs) {
+        try {
+          await this.backend.submit({ ...oldScore, player: newKey, name: newName });
+        } catch (error) {
+          if (scoreBusy) {
+            return {
+              ok: false,
+              reason: "occupied",
+              detail: "облако не разрешает перезаписать чужой рекорд",
+            };
+          }
+          throw error;
+        }
       }
-      const map = renames && typeof renames === "object" ? renames : {};
-      map[oldKey] = { name: newName, ts: Date.now() };
-      try {
-        await this.backend.setContent("renames", map);
-      } catch {
-        /* переименование уже состоялось — карта не критична */
+      // 3. старую строку прячем (Firebase не даёт её удалить): скрывается
+      //    именно эта строка по ts, чтобы имя можно было занять заново
+      let overridesChanged = false;
+      if (oldScore) {
+        overrides[oldKey] = { deleted: true, ts: Number(oldScore.ts) || 0, name: oldName };
+        // под новым именем лежит та же самая строка (перенос обратно) —
+        // её снова показываем
+        if (scoreOurs && overrides[newKey]) delete overrides[newKey];
+        overridesChanged = true;
+      } else if (overrides[newKey]?.deleted && overrides[newKey].ts === undefined) {
+        // имя было скрыто «навсегда» старым форматом — освобождаем его
+        delete overrides[newKey];
+        overridesChanged = true;
       }
-      return { ok: true, row: { account, score: oldScore } };
+      if (overridesChanged) {
+        try {
+          await this.backend.setContent("leaderboard", overrides);
+        } catch {
+          /* скрытие — не критично, если облако не дало записать */
+        }
+      }
+      // 4. карта переименований — по ней клиент игрока меняет позывной;
+      //    старую цепочку с этого имени убираем, иначе новый владелец
+      //    подхватил бы чужое переименование
+      delete renames[newKey];
+      renames[oldKey] = { name: newName, ts: Date.now() };
+      let mapSaved = true;
+      try {
+        await this.backend.setContent("renames", renames);
+      } catch {
+        mapSaved = false;
+      }
+      // 5. старые строки убираем, если правила облака это разрешают
+      try {
+        if (oldScore && !scoreOurs) await this.backend.deleteScore(oldKey);
+      } catch {
+        /* строка скрыта выше */
+      }
+      try {
+        if (account && !accountOurs) await this.backend.deleteAccount(oldKey);
+      } catch {
+        /* аккаунт уже переехал */
+      }
+      return { ok: true, resumed, forced: Boolean(force), mapSaved };
     } catch (error) {
       return failure(error);
     }
