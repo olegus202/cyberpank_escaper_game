@@ -123,6 +123,9 @@ export class World {
     this.nextRobocopZone = Infinity;
     this.sewerMode = false;
     this.roofMode = false;
+    // вход на крыши: пока идёт катсцена, уличные патрули и паттерны не
+    // спавнятся и не стреляют, чтобы их хитбоксы не «доживали» до крыши
+    this.roofTransition = false;
     // world-z of the far edge of the last generated roof piece; the pipeline
     // extends roofs from here so the pieces link up instead of leaving a fatal
     // hole between the seed runway and the first pattern
@@ -718,6 +721,7 @@ export class World {
 
   /** Сбрасывает крыши и начинает цепь площадок прямо под игроком. */
   enterRoof() {
+    this.roofTransition = false;
     this.dropAllObstacles();
     this.roofLastBlock = null;
     this.roofLastFarZ = 18;
@@ -896,6 +900,11 @@ export class World {
       this.group.remove(this.pickups[i].group);
     }
     this.pickups.length = 0;
+    // уличные монеты тоже не должны оставаться висеть над крышами
+    for (const c of this.coins) this.group.remove(c.group);
+    this.coins.length = 0;
+    for (const b of this.bursts) this.group.remove(b.sprite);
+    this.bursts.length = 0;
     this.policeShotHit = false;
   }
 
@@ -926,6 +935,7 @@ export class World {
   setRoofMode(enabled) {
     const was = this.roofMode;
     this.roofMode = Boolean(enabled);
+    this.roofTransition = false;
     if (enabled) {
       this.sewerMode = false;
     } else if (was) {
@@ -1184,6 +1194,7 @@ export class World {
     this.nextTargetZone = Infinity;
     this.robocopsEnabled = false;
     this.nextRobocopZone = Infinity;
+    this.roofTransition = false;
     // прошлый забег мог оборваться в коллекторе: без этого улица оставалась
     // скрытой, новый забег начинался прямо в тоннеле, и перехода на 10000
     // очков просто не было видно. Сбрасываем и видимость, и свет/туман.
@@ -1235,6 +1246,7 @@ export class World {
     if (enabled && this.roofMode) {
       // на случай прямого перехода: крыши разбираем полностью
       this.roofMode = false;
+      this.roofTransition = false;
       this.dropRoofEntities();
       this.nextSpawn = this.distance + 60;
     }
@@ -1307,7 +1319,7 @@ export class World {
     this.roadTex.offset.y -= dz / (this.roadTileLength || 9.05);
 
     // на крышах узор рисует extendRoofs, уличный конвейер стоит
-    while (!this.roofMode && this.distance >= this.nextSpawn) {
+    while (!this.roofMode && !this.roofTransition && this.distance >= this.nextSpawn) {
       const long = this.spawnPatternAt(SPAWN_Z);
       this.nextSpawn += this.gapFor(speed);
       if (long) this.nextSpawn += 14;
@@ -1347,7 +1359,11 @@ export class World {
       o.z += dz;
       o.group.position.z = o.z;
       if (o.animate) o.animate(this.time, dt);
-      if (o.type === "robocop" && player) {
+      // уличные скрипты стрельбы не работают в тоннеле, на крышах и во
+      // время перехода — иначе лазеры летели бы в пустоту/по невидимым зонам
+      const streetScripts =
+        !this.roofMode && !this.sewerMode && !this.roofTransition;
+      if (o.type === "robocop" && player && streetScripts) {
         if (!o.armed && o.z > -70) {
           o.armed = true;
           o.fireTimer = rand(0.15, 0.7);
@@ -1362,7 +1378,7 @@ export class World {
       }
       // крышные турели стреляют дольше и беруг линию игрока: от них нужно
       // уходить сменой полосы, а не только подкатом
-      if (o.type === "shooter" && player) {
+      if (o.type === "shooter" && player && !this.roofTransition) {
         if (!o.armed && o.z > -90) {
           o.armed = true;
           o.fireTimer = rand(0.4, 1.3);
@@ -1380,6 +1396,7 @@ export class World {
       if (
         o.type === "target" &&
         !o.shot &&
+        streetScripts &&
         this.police &&
         this.police.active &&
         o.z > -0.7 &&
@@ -1579,8 +1596,9 @@ export class World {
   }
 
   spawnPatternAt(z) {
-    // на крышах генерацией занимается extendRoofs
-    if (this.roofMode) return false;
+    // на крышах генерацией занимается extendRoofs; во время входа на крышу
+    // уличный конвейер уже остановлен
+    if (this.roofMode || this.roofTransition) return false;
     if (this.sewerMode) {
       return this.spawnSewerPatternAt(z);
     }

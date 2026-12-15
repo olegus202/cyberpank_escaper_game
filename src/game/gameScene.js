@@ -1037,6 +1037,9 @@ export class GameScene {
     this.locationEndScore = stats.score + (this.roofLength || ROOF_LENGTH);
 
     // в отличие от коллектора погоня продолжается: с крыш никуда не деться
+    // уличные патрули/полигоны останавливаем сразу: пока бегун заходит в
+    // дверь, робокопы не должны стрелять, а новые паттерны — появляться
+    this.world.roofTransition = true;
     this.world.clearAhead(-110, 14);
     this.manhole.visible = false;
     this.ceilingHatch.visible = false;

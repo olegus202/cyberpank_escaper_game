@@ -11,8 +11,8 @@
 
 import { dayKey } from "./quests.js";
 
-/** Награда за 1–7-й день серии. Сумма недели — 5 000 монет. */
-export const LOGIN_REWARDS = [150, 250, 400, 600, 850, 1150, 1600];
+/** Награда за 1–7-й день серии. Сумма недели — 1 490 монет. */
+export const LOGIN_REWARDS = [60, 90, 130, 180, 250, 330, 450];
 
 export const LOGIN_CYCLE = LOGIN_REWARDS.length;
 
