@@ -515,6 +515,21 @@
           <span id="over-online-text">Результат отправлен в сеть</span>
         </div>
 
+        <div class="over-social" id="over-social" hidden>
+          <div class="over-social-head">
+            <span class="best-label">Расскажи о игре</span>
+            <span class="over-social-note">Отзыв и ссылка для друзей</span>
+          </div>
+          <button class="btn btn-sm over-social-review" type="button" data-action="over-review">✍️ Оставить отзыв</button>
+          <div class="over-social-row" id="over-social-networks" hidden>
+            <button class="share-chip tg" type="button" data-action="share-telegram" aria-label="Поделиться в Telegram">Telegram</button>
+            <button class="share-chip wa" type="button" data-action="share-whatsapp" aria-label="Поделиться в WhatsApp">WhatsApp</button>
+            <button class="share-chip vk" type="button" data-action="share-vk" aria-label="Поделиться во ВКонтакте">ВКонтакте</button>
+            <button class="share-chip" type="button" data-action="share-native" id="share-native" hidden>Ещё…</button>
+          </div>
+          <button class="over-social-copy" type="button" data-action="share-copy">🔗 Скопировать ссылку</button>
+        </div>
+
         <div class="panel-actions">
           <button class="btn btn-primary" data-action="restart" type="button">Ещё раз</button>
           <button class="btn" data-action="records" type="button">Лидерборды</button>
@@ -540,6 +555,21 @@
         </header>
 
         <div class="editor-scroll">
+          <div class="quests-section login-quests-section">
+            <div class="quests-head">
+              <div>
+                <b>Награда за вход</b>
+                <span id="login-streak-label">Серия начнётся с первого входа</span>
+              </div>
+              <span class="quests-timer" id="login-streak-timer"></span>
+            </div>
+            <div class="login-days" id="login-days"></div>
+            <div class="login-claim-row">
+              <button class="btn btn-sm btn-primary" id="login-claim" type="button" data-action="login-claim">Забрать</button>
+            </div>
+            <div class="le-status" id="login-status"></div>
+          </div>
+
           <div class="quests-section">
             <div class="quests-head">
               <div>
@@ -567,6 +597,34 @@
 
         <div class="panel-actions">
           <button class="btn btn-primary btn-sm" type="button" data-action="close-quests">Закрыть</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= НАГРАДА ЗА ВХОД ================= -->
+    <div class="modal" id="login-modal" hidden>
+      <div class="panel compact login-panel" role="dialog" aria-modal="true" aria-labelledby="login-title">
+        <header class="panel-head">
+          <div>
+            <span class="panel-kicker">DAILY LOGIN // STREAK REWARDS</span>
+            <h2 id="login-title">Награда за вход</h2>
+          </div>
+          <div class="panel-mark">📅</div>
+        </header>
+
+        <p class="panel-text">Заходи каждый день — награда растёт. Пропустишь день, и серия начнётся заново.</p>
+
+        <div class="login-days" id="login-days-modal"></div>
+
+        <div class="login-claim-row">
+          <button class="btn btn-primary" id="login-claim-modal" type="button" data-action="login-claim">Забрать</button>
+        </div>
+
+        <div class="le-status" id="login-status-modal"></div>
+
+        <div class="panel-actions">
+          <button class="btn btn-ghost" type="button" data-action="login-open-quests">Все квесты</button>
+          <button class="btn btn-ghost" type="button" data-action="close-login">Позже</button>
         </div>
       </div>
     </div>

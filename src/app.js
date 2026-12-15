@@ -23,6 +23,14 @@ import {
 import { isPasswordValid, PASSWORD_LIMITS } from "./core/password.js";
 import { Profile } from "./core/profile.js";
 import {
+  LOGIN_CYCLE,
+  LOGIN_REWARDS,
+  claimLoginReward,
+  emptyLoginState,
+  loginRewardInfo,
+  normalizeLoginState,
+} from "./core/loginRewards.js";
+import {
   ROLE_ADMIN,
   ROLE_DEVELOPER,
   ROLE_NONE,
@@ -95,6 +103,9 @@ const DEV_ADMIN = String(import.meta.env?.VITE_DEV_ADMIN || "") === "1";
 
 /** Локальный прогресс квестов: набор общий, а выполнение — у каждого своё. */
 const QUEST_PROGRESS_KEY = "cyberpank-escaper.quests.v1";
+
+/** Серия ежедневных входов и её награды — тоже локальные. */
+const LOGIN_STATE_KEY = "cyberpank-escaper.login.v1";
 
 export class App {
   constructor() {
@@ -195,6 +206,8 @@ export class App {
     this.reviewsSaving = false;
     this.reviewsHideTimer = 0;
     this.reviewsLoaded = false;
+    // результат последнего забега — для текста «поделиться»
+    this.lastRunStats = null;
     // модерация: предупреждение/бан текущего игрока и карта правок
     this.moderation = null;
     this.moderationMap = null;
@@ -216,6 +229,13 @@ export class App {
     this.questsLoading = false;
     this.questsLoaded = false;
     this.questsStatus = "";
+    // награды за ежедневный вход: серия, лучшая серия, всего получено
+    this.loginState = this.readLoginState();
+    this.loginOpen = false;
+    this.loginHideTimer = 0;
+    this.loginPromptTimer = 0;
+    // «Позже» больше не напоминает в этот же день
+    this.loginPromptDismissedDay = "";
 
     this.cacheDom();
     this.bindUI();
@@ -247,7 +267,11 @@ export class App {
     }
     document.addEventListener("visibilitychange", () => {
       if (document.hidden && this.state === "playing") this.pause();
-      if (!document.hidden) this.refreshAccountRole();
+      if (!document.hidden) {
+        this.refreshAccountRole();
+        // за ночь мог наступить новый день — напоминаем о награде
+        this.scheduleLoginRewardPrompt(400);
+      }
     });
     // статус может снять olegus202, пока игрок в меню: панель должна
     // погаснуть без перезагрузки страницы
@@ -302,6 +326,9 @@ export class App {
       newRecord: document.getElementById("new-record"),
       overOnline: document.getElementById("over-online"),
       overOnlineText: document.getElementById("over-online-text"),
+      overSocial: document.getElementById("over-social"),
+      overSocialNetworks: document.getElementById("over-social-networks"),
+      shareNative: document.getElementById("share-native"),
       recordsStatus: document.getElementById("records-status"),
       recordsList: document.getElementById("records-list"),
       recordsSortButtons: Array.from(
@@ -374,6 +401,15 @@ export class App {
       questsWeeklyTimer: document.getElementById("quests-weekly-timer"),
       questsStatus: document.getElementById("quests-status"),
       questBadges: Array.from(document.querySelectorAll("[data-quests-badge]")),
+      loginModal: document.getElementById("login-modal"),
+      loginDays: document.getElementById("login-days"),
+      loginDaysModal: document.getElementById("login-days-modal"),
+      loginStreakLabel: document.getElementById("login-streak-label"),
+      loginTimer: document.getElementById("login-streak-timer"),
+      loginStatus: document.getElementById("login-status"),
+      loginStatusModal: document.getElementById("login-status-modal"),
+      loginClaim: document.getElementById("login-claim"),
+      loginClaimModal: document.getElementById("login-claim-modal"),
       adminButtons: Array.from(document.querySelectorAll('[data-action="open-admin"]')),
       adminPanel: document.getElementById("admin-panel"),
       adminKicker: document.getElementById("admin-kicker"),
@@ -448,7 +484,7 @@ export class App {
       left: () => this.handleAction("left"),
       right: () => this.handleAction("right"),
       jump: () => {
-        if (this.nameModal || this.accountModal || this.questsOpen) return;
+        if (this.nameModal || this.accountModal || this.questsOpen || this.loginOpen) return;
         if (this.state === "menu") {
           this.startGame();
         } else {
@@ -604,6 +640,7 @@ export class App {
       [this.dom.reviewsModal, () => this.closeReviewsModal()],
       [this.dom.moderationModal, () => this.closeModerationModal()],
       [this.dom.questsModal, () => this.closeQuestsModal()],
+      [this.dom.loginModal, () => this.closeLoginModal()],
       [this.dom.noticeModal, () => this.closeNotice()],
     ].forEach(([modal, close]) => {
       if (!modal) return;
@@ -798,6 +835,24 @@ export class App {
       case "close-reviews":
         this.closeReviewsModal();
         break;
+      case "over-review":
+        this.openReviewsModal();
+        break;
+      case "share-telegram":
+        this.shareRunTo("telegram");
+        break;
+      case "share-whatsapp":
+        this.shareRunTo("whatsapp");
+        break;
+      case "share-vk":
+        this.shareRunTo("vk");
+        break;
+      case "share-native":
+        this.shareRunNative();
+        break;
+      case "share-copy":
+        this.copyRunLink();
+        break;
       case "close-notice":
         this.closeNotice();
         break;
@@ -851,6 +906,16 @@ export class App {
         break;
       case "quest-claim":
         this.claimQuest(button?.dataset.section, button?.dataset.quest);
+        break;
+      case "login-claim":
+        this.claimLogin();
+        break;
+      case "close-login":
+        this.closeLoginModal();
+        break;
+      case "login-open-quests":
+        this.closeLoginModal(true);
+        this.openQuestsModal();
         break;
       case "refresh-records":
         this.loadRecords();
@@ -907,6 +972,10 @@ export class App {
 
   handlePauseKey() {
     if (this.accountModal) return;
+    if (this.loginOpen) {
+      this.closeLoginModal();
+      return;
+    }
     if (this.questsOpen) {
       this.closeQuestsModal();
       return;
@@ -950,7 +1019,7 @@ export class App {
 
   handleConfirm() {
     if (this.nameModal || this.accountModal) return;
-    if (this.questsOpen) return;
+    if (this.questsOpen || this.loginOpen) return;
     if (this.state === "choice" || this.state === "ending") return;
     if (this.state === "menu") this.startGame();
     else if (this.state === "paused") this.resume();
@@ -1221,6 +1290,7 @@ export class App {
     this.dom.overBest.textContent = formatNumber(this.settings.getBest());
     this.dom.newRecord.classList.toggle("show", isRecord && stats.score > 0);
     this.updateBestUI();
+    this.prepareGameOverSocial(stats);
 
     if (isRecord && stats.score > 0) {
       this.audio.sfx("record");
@@ -1245,6 +1315,123 @@ export class App {
     this.syncProfileUI();
     this.submitRun(stats);
     this.syncScreenScroll();
+  }
+
+  /* ================================================================ */
+  /*  Отзыв и шеринг после поражения                                   */
+  /* ================================================================ */
+
+  /**
+   * Показывает блок «Расскажи о игре». Ссылки на соцсети — только на
+   * телефонах (там они открывают приложение), на ПК остаются отзыв и
+   * копирование ссылки.
+   */
+  prepareGameOverSocial(stats) {
+    this.lastRunStats = stats || null;
+    const box = this.dom.overSocial;
+    if (!box) return;
+    box.hidden = false;
+    const phone = this.isPhone();
+    if (this.dom.overSocialNetworks) this.dom.overSocialNetworks.hidden = !phone;
+    if (this.dom.shareNative) this.dom.shareNative.hidden = !phone || !this.canNativeShare();
+  }
+
+  isPhone() {
+    try {
+      if (window.matchMedia?.("(hover: none) and (pointer: coarse)")?.matches) return true;
+    } catch {
+      /* старые браузеры без matchMedia */
+    }
+    return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+  }
+
+  canNativeShare() {
+    return typeof navigator !== "undefined" && typeof navigator.share === "function";
+  }
+
+  shareUrl() {
+    try {
+      const url = new URL(location.href);
+      url.hash = "";
+      url.search = "";
+      return url.href;
+    } catch {
+      return location.href;
+    }
+  }
+
+  runSharePayload() {
+    const stats = this.lastRunStats || {};
+    const score = Math.max(0, Math.floor(Number(stats.score) || 0));
+    const url = this.shareUrl();
+    const text =
+      score > 0
+        ? `Я набрал ${formatNumber(score)} очков в Cyberpank Escaper. Сможешь больше?`
+        : "Попробуй Cyberpank Escaper — неоновый раннер по крышам и канализациям.";
+    return { title: "Cyberpank Escaper", text, url };
+  }
+
+  shareRunTo(network) {
+    const { url, text } = this.runSharePayload();
+    const encodedUrl = encodeURIComponent(url);
+    const encodedText = encodeURIComponent(text);
+    let link = "";
+    if (network === "telegram") {
+      link = `https://t.me/share/url?url=${encodedUrl}&text=${encodedText}`;
+    } else if (network === "whatsapp") {
+      link = `https://wa.me/?text=${encodeURIComponent(`${text} ${url}`)}`;
+    } else if (network === "vk") {
+      link = `https://vk.com/share.php?url=${encodedUrl}&title=${encodedText}`;
+    }
+    if (!link) return;
+    const anchor = document.createElement("a");
+    anchor.href = link;
+    anchor.target = "_blank";
+    anchor.rel = "noopener noreferrer";
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+  }
+
+  async shareRunNative() {
+    const payload = this.runSharePayload();
+    if (!this.canNativeShare()) {
+      this.copyRunLink();
+      return;
+    }
+    try {
+      await navigator.share(payload);
+    } catch {
+      /* игрок закрыл системное окно — это нормально */
+    }
+  }
+
+  async copyRunLink() {
+    const { url } = this.runSharePayload();
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      const field = document.createElement("textarea");
+      field.value = url;
+      field.setAttribute("readonly", "");
+      field.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
+      document.body.append(field);
+      field.select();
+      try {
+        copied = document.execCommand("copy");
+      } catch {
+        copied = false;
+      }
+      field.remove();
+    }
+    this.toast(copied ? "Ссылка скопирована" : url);
   }
 
   /* ================================================================ */
@@ -3418,6 +3605,8 @@ export class App {
     if (this.state === "records") this.loadRecords();
     if (this.state === "changelog") this.renderChangelog();
     if (this.state === "shop") this.renderShop();
+    this.renderLoginRewards();
+    if (!finishChange) this.scheduleLoginRewardPrompt();
     if (finishChange) {
       window.setTimeout(() => this.openAccountModal("change"), 320);
     }
@@ -4874,6 +5063,7 @@ export class App {
         ? "Набор общий для всех: он обновляется, когда первый игрок входит в игру в новый день или неделю."
         : "Облако не подключено — задания и прогресс хранятся на этом устройстве.";
     }
+    this.renderLoginRewards();
   }
 
   buildQuestCard(section, item, state) {
@@ -4945,6 +5135,186 @@ export class App {
     this.renderQuests();
     this.refreshQuestBadge();
     this.syncProfileUI();
+  }
+
+  /* ================================================================ */
+  /*  Награды за ежедневный вход                                       */
+  /* ================================================================ */
+
+  readLoginState() {
+    try {
+      const raw = localStorage.getItem(LOGIN_STATE_KEY);
+      if (!raw) return emptyLoginState();
+      return normalizeLoginState(JSON.parse(raw));
+    } catch {
+      return emptyLoginState();
+    }
+  }
+
+  saveLoginState() {
+    try {
+      localStorage.setItem(LOGIN_STATE_KEY, JSON.stringify(this.loginState));
+    } catch {
+      /* хранилище может быть недоступно */
+    }
+  }
+
+  loginInfo() {
+    // читаем заново: вторая вкладка могла уже забрать сегодняшнюю награду
+    this.loginState = this.readLoginState();
+    return loginRewardInfo(this.loginState);
+  }
+
+  /** Есть ли открытое модальное окно: награда не должна перекрывать его. */
+  hasOpenModal() {
+    return Array.from(document.querySelectorAll(".modal")).some((modal) => !modal.hidden);
+  }
+
+  /**
+   * Окно награды открывается после входа в аккаунт. Задержка нужна, чтобы
+   * сначала закрылось окно пароля; повторный вызов перезапускает таймер.
+   */
+  scheduleLoginRewardPrompt(delay = 650) {
+    if (!this.leaderboard.enabled || !this.isAccountUnlocked() || this.isBanned()) return;
+    const info = this.loginInfo();
+    if (!info.available || this.loginPromptDismissedDay === info.today) return;
+    if (this.loginPromptTimer) window.clearTimeout(this.loginPromptTimer);
+    this.loginPromptTimer = window.setTimeout(() => {
+      this.loginPromptTimer = 0;
+      if (!this.leaderboard.enabled || !this.isAccountUnlocked() || this.isBanned()) return;
+      const info = this.loginInfo();
+      if (!info.available || this.loginPromptDismissedDay === info.today) return;
+      if (this.state !== "menu" || this.loginOpen || this.hasOpenModal()) return;
+      this.openLoginModal();
+    }, Math.max(0, delay));
+  }
+
+  openLoginModal() {
+    const modal = this.dom.loginModal;
+    if (!modal) return;
+    this.loginOpen = true;
+    if (this.loginHideTimer) {
+      window.clearTimeout(this.loginHideTimer);
+      this.loginHideTimer = 0;
+    }
+    if (modal.hidden) {
+      modal.hidden = false;
+      requestAnimationFrame(() => modal.classList.add("in"));
+    } else {
+      modal.classList.add("in");
+    }
+    this.renderLoginRewards();
+  }
+
+  closeLoginModal(immediate = false) {
+    this.loginOpen = false;
+    const info = this.loginInfo();
+    if (info.available) this.loginPromptDismissedDay = info.today;
+    const modal = this.dom.loginModal;
+    if (!modal) return;
+    modal.classList.remove("in");
+    if (immediate) {
+      if (this.loginHideTimer) window.clearTimeout(this.loginHideTimer);
+      this.loginHideTimer = 0;
+      modal.hidden = true;
+      return;
+    }
+    this.loginHideTimer = window.setTimeout(() => {
+      if (!this.loginOpen) modal.hidden = true;
+    }, 220);
+  }
+
+  claimLogin() {
+    this.loginState = this.readLoginState();
+    const result = claimLoginReward(this.loginState);
+    if (!result) {
+      this.toast("Награда за сегодня уже получена — возвращайся завтра");
+      this.renderLoginRewards();
+      return;
+    }
+    this.loginState = result.state;
+    this.saveLoginState();
+    this.profile.addCoins(result.reward);
+    this.audio.sfx("record");
+    this.toast(`День ${result.day} · +${formatNumber(result.reward)} монет`);
+    this.renderLoginRewards();
+    this.syncProfileUI();
+  }
+
+  /** Полоса из семи дней: закрытые, сегодняшний и будущие. */
+  renderLoginDays(host, info) {
+    if (!host) return;
+    host.textContent = "";
+    for (let day = 1; day <= LOGIN_CYCLE; day++) {
+      const tile = document.createElement("div");
+      tile.className = "login-day";
+      const claimed = day <= info.claimedInCycle;
+      const current = info.available && day === info.day;
+      tile.classList.toggle("claimed", claimed);
+      tile.classList.toggle("current", current);
+      tile.classList.toggle("locked", !claimed && !current);
+
+      const label = document.createElement("span");
+      label.className = "login-day-label";
+      label.textContent = `День ${day}`;
+
+      const coins = document.createElement("b");
+      coins.className = "login-day-coins";
+      coins.textContent = `+${formatNumber(LOGIN_REWARDS[day - 1])}`;
+
+      const mark = document.createElement("span");
+      mark.className = "login-day-mark";
+      mark.textContent = claimed ? "✓" : current ? "★" : "·";
+      mark.setAttribute("aria-hidden", "true");
+
+      tile.append(label, coins, mark);
+      host.append(tile);
+    }
+  }
+
+  daysWord(count) {
+    const n = Math.abs(Math.floor(Number(count) || 0)) % 100;
+    const last = n % 10;
+    if (n > 10 && n < 20) return "дней";
+    if (last === 1) return "день";
+    if (last >= 2 && last <= 4) return "дня";
+    return "дней";
+  }
+
+  renderLoginRewards() {
+    const info = this.loginInfo();
+    const timeLeft = periodTimeLeft("daily");
+    const timerText = info.available
+      ? `до сброса ${this.questTimeText(timeLeft)}`
+      : `новая награда через ${this.questTimeText(timeLeft)}`;
+
+    if (this.dom.loginStreakLabel) {
+      this.dom.loginStreakLabel.textContent =
+        info.streak > 0
+          ? `Серия: ${info.streak} ${this.daysWord(info.streak)} · лучшая: ${info.best}`
+          : "Серия начнётся с первого входа";
+    }
+    if (this.dom.loginTimer) this.dom.loginTimer.textContent = timerText;
+
+    this.renderLoginDays(this.dom.loginDays, info);
+    this.renderLoginDays(this.dom.loginDaysModal, info);
+
+    const label = info.available
+      ? `Забрать ${formatNumber(info.reward)} монет`
+      : `Сегодня получено · +${formatNumber(info.reward)}`;
+    for (const button of [this.dom.loginClaim, this.dom.loginClaimModal]) {
+      if (!button) continue;
+      button.textContent = label;
+      button.disabled = !info.available;
+      button.classList.toggle("btn-primary", info.available);
+      button.classList.toggle("btn-ghost", !info.available);
+    }
+
+    const status = info.available
+      ? `День ${info.day} из ${LOGIN_CYCLE}: ${formatNumber(info.reward)} монет. Заходи ${LOGIN_CYCLE} дней подряд — награда растёт, а на восьмой день цикл начинается заново.`
+      : "Сегодняшняя награда уже в профиле. Пропуск дня сбрасывает серию — заходи завтра, чтобы продолжить.";
+    if (this.dom.loginStatus) this.dom.loginStatus.textContent = status;
+    if (this.dom.loginStatusModal) this.dom.loginStatusModal.textContent = status;
   }
 
   /* ================================================================ */
