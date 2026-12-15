@@ -45,7 +45,6 @@ const ROOF_BLOCKS = [
   { id: "laundry", weight: 20, deck: [22, 28], gap: [0, 0], rows: [1, 2] },
   { id: "police", weight: 16, deck: [24, 30], gap: [0, 0], rows: [1, 2] },
   { id: "chasm", weight: 18, deck: [18, 22], gap: [11, 15], rows: [0, 0] },
-  { id: "fire", weight: 12, deck: [32, 40], gap: [0, 0], rows: [2, 3] },
   { id: "skyway", weight: 14, deck: [18, 22], gap: [0, 0], rows: [0, 0] },
 ];
 
@@ -450,7 +449,13 @@ export class World {
       roofEdge: emissive(0x4df3ff, 1.5, 0x031014),
       roofEdgePink: emissive(0xff2e88, 1.35, 0x160410),
       roofParapet: metal(0x151b28, 0.62),
-      roofVent: metal(0x1d2634, 0.5),
+      roofVent: new THREE.MeshStandardMaterial({
+        color: 0x33415c,
+        roughness: 0.6,
+        metalness: 0.35,
+        emissive: 0x0c2030,
+        emissiveIntensity: 0.45,
+      }),
       roofVentGlow: emissive(0x4df3ff, 1.8, 0x031014),
       clothA: new THREE.MeshStandardMaterial({
         color: 0x3a1630,
@@ -787,10 +792,7 @@ export class World {
     }
 
     const freeLane = randInt(0, 2);
-    if (block.id === "fire") {
-      this.roofFire(zone, freeLane, block.rows);
-      this.roofGuideCoins(zone, freeLane);
-    } else if (block.id !== "chasm") {
+    if (block.id !== "chasm") {
       this.roofRows(zone, block.id, freeLane, block.rows);
       this.roofGuideCoins(zone, freeLane);
     }
@@ -838,18 +840,6 @@ export class World {
   roofGuideCoins(zone, lane) {
     const count = Math.floor((zone.near - zone.far - 14) / 7) + 1;
     this.addCoinLine(lane, zone.near - 6, Math.max(2, count), 7, 2.15);
-  }
-
-  /** Блок с полицейской стрельбой: турели по краям крыши и обычные ряды. */
-  roofFire(zone, freeLane, rows) {
-    if (this.onPoliceSiren) this.onPoliceSiren();
-    const span = zone.near - zone.far;
-    [-1, 1].forEach((side) => {
-      const turret = this.addObstacle("shooter", 1, zone.near - rand(9, span - 8));
-      turret.x = side * 5.35;
-      turret.group.position.x = turret.x;
-    });
-    this.roofRows(zone, chance(0.5) ? "vent" : "laundry", freeLane, rows);
   }
 
   /**
@@ -910,7 +900,7 @@ export class World {
 
   /** Сносит только «крышные» объекты — вызывается при выходе на улицу. */
   dropRoofEntities() {
-    const roofTypes = new Set(["roof", "vent", "laundry", "policeDrone", "civdrone", "shooter"]);
+    const roofTypes = new Set(["roof", "vent", "laundry", "policeDrone", "civdrone"]);
     for (let i = this.obstacles.length - 1; i >= 0; i--) {
       if (!roofTypes.has(this.obstacles[i].type)) continue;
       this.group.remove(this.obstacles[i].group);
@@ -1372,22 +1362,6 @@ export class World {
           o.fireTimer -= dt;
           if (o.fireTimer <= 0 && o.z > -70 && o.z < -30) {
             o.fireTimer = rand(1.05, 1.7);
-            this.fireRobocopLaser(o, player);
-          }
-        }
-      }
-      // крышные турели стреляют дольше и беруг линию игрока: от них нужно
-      // уходить сменой полосы, а не только подкатом
-      if (o.type === "shooter" && player && !this.roofTransition) {
-        if (!o.armed && o.z > -90) {
-          o.armed = true;
-          o.fireTimer = rand(0.4, 1.3);
-        }
-        if (o.armed) {
-          o.fireTimer -= dt;
-          if (o.fireTimer <= 0 && o.z > -95 && o.z < -8) {
-            o.fireTimer = rand(1.35, 2.0);
-            o.lane = clamp(Math.round(player.lane ?? 1), 0, 2);
             this.fireRobocopLaser(o, player);
           }
         }
@@ -2373,8 +2347,14 @@ export class World {
       // крышная вентиляция — перепрыгнуть
       const body = box(this.mats.roofVent, 2.0, 0.62, 0.95, 0, 0.35, 0);
       const cap = box(this.mats.dark, 2.15, 0.1, 1.05, 0, 0.71, 0);
-      const stripe = box(this.mats.roofVentGlow, 1.7, 0.08, 0.07, 0, 0.5, -0.52);
-      group.add(body, cap, stripe);
+      // подсветка должна смотреть на бегуна (+z): раньше полоса была на
+      // дальней стороне и пряталась за коробом, из-за чего вентиляция
+      // казалась невидимым хитбоксом
+      const stripe = box(this.mats.roofVentGlow, 1.86, 0.14, 0.06, 0, 0.46, 0.5);
+      const topStripe = box(this.mats.roofVentGlow, 1.86, 0.05, 0.16, 0, 0.775, 0.38);
+      const halo = glowSprite(0x4df3ff, 1.8, 0.4);
+      halo.position.set(0, 0.66, 0.36);
+      group.add(body, cap, stripe, topStripe, halo);
       const fan = new THREE.Mesh(
         new THREE.CylinderGeometry(0.28, 0.28, 0.1, 8),
         this.mats.metal
@@ -2390,6 +2370,7 @@ export class World {
       o.halfD = 0.55;
       o.animate = (time) => {
         fan.rotation.y = time * 9;
+        halo.material.opacity = 0.3 + Math.max(0, Math.sin(time * 5 + o.z * 0.2)) * 0.18;
       };
     } else if (type === "laundry") {
       // вывешенное бельё — проскользнуть; удар стоя = заматывание (концовка 3)
@@ -2401,6 +2382,11 @@ export class World {
       const line = box(this.mats.metal, 2.85, 0.05, 0.05, 0, 2.42, 0);
       line.castShadow = false;
       group.add(line);
+      // маджентовая полоса перед бельём — тот же сигнал «подкат», что у
+      // высокого полицейского дрона
+      const cueBar = box(this.mats.roofEdgePink, 2.7, 0.12, 0.06, 0, 2.42, 0.26);
+      cueBar.castShadow = false;
+      group.add(cueBar);
 
       const cloths = [];
       const clothMats = [this.mats.clothA, this.mats.clothB, this.mats.clothC];
@@ -2410,8 +2396,8 @@ export class World {
         group.add(cloth);
         cloths.push({ mesh: cloth, phase: i * 1.3 });
       });
-      const glow = glowSprite(0xff5aa6, 2.4, 0.25);
-      glow.position.set(0, 1.9, -0.1);
+      const glow = glowSprite(0xff5aa6, 2.4, 0.32);
+      glow.position.set(0, 1.9, 0.22);
       group.add(glow);
 
       o.top = 3.4;
@@ -2448,10 +2434,10 @@ export class World {
         group.add(arm, rotor);
         rotors.push(rotor);
       });
-      const redGlow = glowSprite(0xff2438, 1.3, 0.5);
-      redGlow.position.set(-0.95, bodyY + 0.05, 0.5);
-      const blueGlow = glowSprite(0x3d7bff, 1.3, 0.5);
-      blueGlow.position.set(0.95, bodyY + 0.05, 0.5);
+      const redGlow = glowSprite(0xff2438, 1.5, 0.5);
+      redGlow.position.set(-0.95, bodyY + 0.05, 0.62);
+      const blueGlow = glowSprite(0x3d7bff, 1.5, 0.5);
+      blueGlow.position.set(0.95, bodyY + 0.05, 0.62);
       group.add(redGlow, blueGlow);
       // подсказка действия на стороне игрока: бирюза — перепрыгнуть,
       // маджента — проскользнуть (тот же цветовой язык, что у вентиляции
@@ -2517,32 +2503,6 @@ export class World {
         group.position.y = Math.sin(time * 2.6 + phase) * 0.05;
         for (const r of rotors) r.rotation.y += 0.7;
         halo.material.opacity = 0.18 + Math.abs(Math.sin(time * 3 + phase)) * 0.12;
-      };
-    } else if (type === "shooter") {
-      // крышная турель: не мешает бежать, но простреливает полосу
-      const mount = box(this.mats.policeShell, 0.3, 1.9, 0.3, 0, 1.05, 0);
-      mount.castShadow = false;
-      const head = box(this.mats.policeShell, 0.85, 0.42, 0.6, 0, 2.1, 0);
-      const barrel = box(this.mats.policeRed, 0.14, 0.14, 0.7, 0, 2.05, -0.6);
-      const lens = new THREE.Mesh(this.geo.lamp, this.mats.policeRed);
-      lens.position.set(0, 2.28, -0.32);
-      const glow = glowSprite(0xff2438, 1.1, 0.5);
-      glow.position.set(0, 2.05, -0.55);
-      group.add(mount, head, barrel, lens, glow);
-      const strobe = box(this.mats.policeBlue, 0.9, 0.05, 0.07, 0, 2.35, 0);
-      strobe.castShadow = false;
-      group.add(strobe);
-
-      o.noCollide = true;
-      o.top = 0;
-      o.halfW = 0;
-      o.halfD = 0.4;
-      o.fireTimer = rand(0.4, 1.3);
-      o.armed = false;
-      o.animate = (time) => {
-        // материалы shared, поэтому мигание — видимостью, а не правкой материала
-        strobe.visible = Math.sin(time * 8 + o.z) > 0;
-        glow.material.opacity = 0.25 + Math.max(0, Math.sin(time * 8 + o.z)) * 0.5;
       };
     }
 
@@ -2835,7 +2795,7 @@ export class World {
       } else if (!o.platform && !o.lethal && !o.questCounted && o.top > 0.05) {
         // Препятствие разминулось с игроком по высоте: это честно
         // перепрыгнутое (сверху) или пройденное подкатом (снизу) препятствие.
-        // Платформы, ямы и турели в квесты не идут, а объект считается
+        // Платформы, ямы и снаряды в квесты не идут, а объект считается
         // только один раз — окно перекрытия длится несколько кадров.
         if (!player.grounded && o.top <= 1.3 && pyMin >= o.top - 0.02) {
           o.questCounted = "jump";

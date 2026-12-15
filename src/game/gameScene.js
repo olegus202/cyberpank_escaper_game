@@ -1057,6 +1057,8 @@ export class GameScene {
     this.locationT = 0;
     this.phase = "roofDown";
     this.roofCompleted = true;
+    // во время выхода стрельба и уличные скрипты молчат: бегун уже в сарае
+    this.world.roofTransition = true;
     // препятствия впереди убираем, но площадку под ногами не трогаем
     this.world.clearAhead(-110, 14, true);
     // сарай уже подъехал к бегуну; створки открыты, без анимации
