@@ -1,0 +1,46 @@
+{
+  "tracks": [
+    {
+      "file": "neon-sign-circuit.ogg",
+      "title": "Neon Sign Circuit",
+      "artist": "MintoDog",
+      "license": "CC0 1.0 Universal (public domain)",
+      "source": "https://opengameart.org/content/neon-sign-circuit"
+    },
+    {
+      "file": "space-city.ogg",
+      "title": "Space City",
+      "artist": "MintoDog",
+      "license": "CC0 1.0 Universal (public domain)",
+      "source": "https://opengameart.org/content/space-city"
+    },
+    {
+      "file": "midnight-drive.ogg",
+      "title": "Midnight Drive",
+      "artist": "congusbongus",
+      "license": "CC0 1.0 Universal (public domain)",
+      "source": "https://opengameart.org/content/midnight-drive"
+    },
+    {
+      "file": "night-prowler.ogg",
+      "title": "Night Prowler",
+      "artist": "section31",
+      "license": "CC0 1.0 Universal (public domain)",
+      "source": "https://opengameart.org/content/night-prowler"
+    },
+    {
+      "file": "neon-hyperdrive.mp3",
+      "title": "Neon Hyperdrive",
+      "artist": "Adiutorium",
+      "license": "CC0 1.0 Universal (public domain)",
+      "source": "https://opengameart.org/content/neon-hyperdrive"
+    },
+    {
+      "file": "dark-city.mp3",
+      "title": "Dark City",
+      "artist": "James Gargette (cinameng)",
+      "license": "CC0 1.0 Universal (public domain)",
+      "source": "https://opengameart.org/content/dark-city-0"
+    }
+  ]
+}

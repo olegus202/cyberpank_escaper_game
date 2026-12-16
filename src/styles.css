@@ -407,6 +407,7 @@ kbd {
 }
 .settings-note b { color: var(--cyan); font-weight: 600; }
 .settings-group .btn { align-self: flex-start; }
+.account-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 .setting-row {
   display: grid; grid-template-columns: 120px 1fr 52px; align-items: center; gap: 14px;
@@ -615,6 +616,24 @@ input[type="range"]::-moz-range-thumb {
 .hud-double .boost-bar b {
   background: linear-gradient(90deg, #ff6a2e, #ffd27a);
   box-shadow: 0 0 9px #ff8a2e;
+}
+
+.hud-bonus {
+  border-color: rgba(255, 209, 102, 0.6);
+  background: rgba(24, 14, 3, 0.64);
+}
+.hud-bonus svg {
+  stroke: #ffd166;
+  filter: drop-shadow(0 0 7px rgba(255, 209, 102, 0.95));
+}
+.hud-bonus .boost-label {
+  color: #fff0c2;
+  text-shadow: 0 0 12px rgba(255, 88, 208, 0.9);
+}
+.hud-bonus .boost-bar { background: rgba(255, 88, 208, 0.22); }
+.hud-bonus .boost-bar b {
+  background: linear-gradient(90deg, #ff58d0, #ffd166);
+  box-shadow: 0 0 9px #ff58d0;
 }
 
 .hud-shield {
@@ -1421,6 +1440,22 @@ input[type="range"]::-moz-range-thumb {
   box-shadow: 0 0 24px rgba(77, 243, 255, 0.22), inset 0 0 18px rgba(77, 243, 255, 0.06);
 }
 
+.account-trust {
+  margin-top: 14px;
+  align-items: flex-start;
+  border-top: 1px solid rgba(77, 243, 255, 0.12);
+  padding-top: 12px;
+}
+.account-trust[hidden] { display: none; }
+.account-trust .switch { margin-top: 2px; }
+.account-trust-text {
+  display: grid; gap: 3px;
+  font-size: 12.5px; letter-spacing: 0.04em; line-height: 1.35; color: var(--text);
+}
+.account-trust-text small {
+  font-size: 10.5px; letter-spacing: 0.03em; line-height: 1.4; color: var(--muted);
+}
+
 /* ---------- редакторы разработчика ---------- */
 .editor-panel {
   width: min(760px, 100%);
@@ -2008,6 +2043,29 @@ input[type="range"]::-moz-range-thumb {
   10% { opacity: 1; }
   100% { opacity: 0; }
 }
+
+/* Бонус «НЕОН-БИТ»: цвет и затемнение пульсируют в такт музыке */
+#fx-bonus {
+  position: fixed; inset: 0; z-index: 8; pointer-events: none;
+  opacity: 0;
+  background:
+    linear-gradient(
+      135deg,
+      hsla(var(--bonus-hue, 185), 100%, 55%, var(--bonus-tint, 0.04)),
+      hsla(var(--bonus-hue2, 225), 100%, 50%, var(--bonus-tint, 0.04))
+    ),
+    radial-gradient(
+      circle at 50% 48%,
+      hsla(var(--bonus-hue, 185), 100%, 62%, 0) 0%,
+      hsla(var(--bonus-hue2, 225), 100%, 55%, var(--bonus-flash, 0.18)) 48%,
+      rgba(2, 0, 10, var(--bonus-dark, 0.15)) 100%
+    );
+  box-shadow: inset 0 0 150px rgba(0, 0, 0, var(--bonus-dark, 0.15));
+  transform: scale(var(--bonus-zoom, 1));
+  transition: opacity 0.18s ease;
+  will-change: opacity, transform;
+}
+#fx-bonus.on { opacity: 1; }
 
 #nuke-flash {
   position: fixed; inset: 0; z-index: 20; pointer-events: none;

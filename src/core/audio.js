@@ -14,6 +14,18 @@ const BARS = [
 const ARP_SEQ = [0, 1, 2, 3, 2, 1, 3, 2, 0, 2, 1, 3, 2, 1, 0, 2];
 const BASS_SEQ = [0, 0, 0, 0, 12, 0, 7, 0];
 
+// Бонусная тема: другой лад и темп, чтобы даже синтезированный запасной
+// трек не путался с обычным саундтреком.
+const BONUS_BARS = [
+  { root: 50, triad: [0, 3, 7] }, // Dm
+  { root: 46, triad: [0, 4, 7] }, // Bb
+  { root: 53, triad: [0, 4, 7] }, // F
+  { root: 48, triad: [0, 4, 7] }, // C
+];
+const BONUS_DURATION = 15;
+const BONUS_TEMPO = 128;
+const BONUS_MANIFEST = "music/bonus/tracks.json";
+
 export class AudioEngine {
   constructor(settings) {
     this.settings = settings;
@@ -34,6 +46,31 @@ export class AudioEngine {
     this._stateHandler = null;
     this._pageHandler = null;
     this._lastTick = 0;
+
+    // --- бонусная музыка ---
+    this.bonusBus = null;
+    this.bonusAnalyser = null;
+    this.bonusData = null;
+    this.bonusActive = false;
+    this.bonusPaused = false;
+    this.bonusFade = 0;
+    this.bonusRemaining = 0;
+    this.bonusElapsed = 0;
+    this.bonusPulse = 0;
+    this.bonusBeat = 0;
+    this.bonusLastBeatAt = -10;
+    this.bonusEnergyAvg = 0;
+    this.bonusSource = null;
+    this.bonusBuffer = null;
+    this.bonusMeta = null;
+    this.bonusOffset = 0;
+    this.bonusSourceStartedAt = 0;
+    this.bonusTracks = null;
+    this.bonusTrackCache = new Map();
+    this.bonusLastFile = "";
+    this.bonusToken = 0;
+    this.bonusFallback = false;
+    this.bonusFallbackGain = null;
   }
 
   ensure() {
@@ -60,6 +97,17 @@ export class AudioEngine {
     this.musicBus.connect(master);
     this.sfxBus = ctx.createGain();
     this.sfxBus.connect(master);
+
+    // Бонусная тема идёт отдельной шиной: обычный саундтрек приглушается,
+    // а анализатор даёт бит для вспышек экрана и неона.
+    this.bonusBus = ctx.createGain();
+    this.bonusBus.gain.value = 0.0001;
+    this.bonusAnalyser = ctx.createAnalyser();
+    this.bonusAnalyser.fftSize = 512;
+    this.bonusAnalyser.smoothingTimeConstant = 0.72;
+    this.bonusData = new Uint8Array(this.bonusAnalyser.frequencyBinCount);
+    this.bonusBus.connect(this.bonusAnalyser);
+    this.bonusAnalyser.connect(master);
 
     // shared feedback delay for arps
     const delay = ctx.createDelay(1.0);
@@ -147,9 +195,16 @@ export class AudioEngine {
     if (!this.ctx) return;
     const { music, sfx } = this.settings.data;
     const t = this.ctx.currentTime;
-    const musicTarget = music * 0.62 * (this.ducked ? 0.25 : 1);
+    const duck = this.ducked ? 0.25 : 1;
+    const proceduralDuck = this.bonusActive ? 0.07 : 1;
+    const musicTarget = music * 0.62 * duck * proceduralDuck;
     this.musicBus.gain.setTargetAtTime(musicTarget, t, 0.08);
     this.sfxBus.gain.setTargetAtTime(sfx * 0.9, t, 0.05);
+    if (this.bonusBus) {
+      const bonusTarget =
+        this.bonusActive && !this.bonusPaused ? music * 0.92 * duck * this.bonusFade : 0.0001;
+      this.bonusBus.gain.setTargetAtTime(Math.max(0.0001, bonusTarget), t, 0.12);
+    }
   }
 
   setDucked(ducked) {
@@ -180,6 +235,305 @@ export class AudioEngine {
       clearTimeout(this.timer);
       this.timer = null;
     }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  BONUS MUSIC: 15 секунд другой темы, бит для визуала                */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * Запускает случайный трек из public/music/bonus/tracks.json.
+   * Если файлов ещё нет (или они битые), включается синтезированная
+   * запасная тема — фича работает сразу, без ожидания ассетов.
+   */
+  async playBonusMusic() {
+    if (!this.ensure()) return { ok: false, reason: "audio" };
+    if (this.ctx.state !== "running") this.ctx.resume().catch(() => {});
+    if (this.bonusActive) this.stopBonusMusic(true);
+
+    this.bonusToken += 1;
+    const token = this.bonusToken;
+    this.bonusActive = true;
+    this.bonusPaused = false;
+    this.bonusFade = 1;
+    this.bonusRemaining = BONUS_DURATION;
+    this.bonusElapsed = 0;
+    this.bonusPulse = 1;
+    this.bonusBeat = 0;
+    this.bonusLastBeatAt = -10;
+    this.bonusEnergyAvg = 0;
+    this.bonusOffset = 0;
+    this.bonusBuffer = null;
+    this.bonusMeta = null;
+    this.bonusFallback = false;
+    this.applyVolumes();
+
+    // Сразу запускаем встроенную тему, чтобы бонус не начинался с тишины,
+    // пока грузится внешний трек. Если файл успеет декодироваться — он
+    // заменит запасную тему; если нет, бонус всё равно звучит.
+    this.startBonusFallback();
+
+    const meta = await this.pickBonusTrack();
+    if (token !== this.bonusToken || !this.bonusActive) return { ok: false, reason: "cancelled" };
+
+    if (meta) {
+      try {
+        await this.startBonusBuffer(meta, token);
+        return { ok: true, track: meta };
+      } catch (error) {
+        console.warn("[bonus music] не удалось загрузить трек", meta.file, error);
+      }
+    }
+    if (token !== this.bonusToken || !this.bonusActive) return { ok: false, reason: "cancelled" };
+    return { ok: true, fallback: true, track: this.bonusMeta };
+  }
+
+  async loadBonusTracks() {
+    if (this.bonusTracks) return this.bonusTracks;
+    try {
+      const url = new URL(BONUS_MANIFEST, document.baseURI).href;
+      const res = await fetch(url, { cache: "no-cache" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const raw = Array.isArray(data) ? data : Array.isArray(data?.tracks) ? data.tracks : [];
+      this.bonusTracks = raw
+        .map((item) =>
+          typeof item === "string"
+            ? { file: item }
+            : item && typeof item === "object"
+              ? { ...item, file: item.file }
+              : null
+        )
+        .filter((item) => item && typeof item.file === "string" && item.file.trim())
+        .map((item) => ({
+          ...item,
+          file: String(item.file).trim().replace(/^\/+/, ""),
+        }));
+    } catch {
+      this.bonusTracks = [];
+    }
+    return this.bonusTracks;
+  }
+
+  bonusTrackURL(file) {
+    const safe = String(file || "")
+      .split("/")
+      .map((part) => encodeURIComponent(part))
+      .join("/");
+    return new URL(`music/bonus/${safe}`, document.baseURI).href;
+  }
+
+  async pickBonusTrack() {
+    const list = await this.loadBonusTracks();
+    if (!list.length) return null;
+    const pool = list.filter((track) => track.file !== this.bonusLastFile);
+    const chosen = (pool.length ? pool : list)[Math.floor(Math.random() * (pool.length || list.length))];
+    this.bonusLastFile = chosen.file;
+    return chosen;
+  }
+
+  async loadBonusBuffer(meta) {
+    const url = this.bonusTrackURL(meta.file);
+    if (this.bonusTrackCache.has(url)) return this.bonusTrackCache.get(url);
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const raw = await res.arrayBuffer();
+    const buffer = await this.ctx.decodeAudioData(raw.slice(0));
+    this.bonusTrackCache.set(url, buffer);
+    return buffer;
+  }
+
+  async startBonusBuffer(meta, token) {
+    const buffer = await this.loadBonusBuffer(meta);
+    if (token !== this.bonusToken || !this.bonusActive || this.bonusPaused) return;
+    this.bonusBuffer = buffer;
+    this.bonusMeta = meta;
+    this.bonusFallback = false;
+    this.bonusOffset = 0;
+    this.startBonusSource(0);
+  }
+
+  startBonusSource(offset = 0) {
+    this.stopBonusSource();
+    this.stopBonusFallback();
+    if (!this.bonusBuffer || !this.ctx) return;
+    const duration = this.bonusBuffer.duration || 0;
+    if (!duration) return;
+    const startAt = duration > 0.05 ? Math.max(0, offset % duration) : 0;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.bonusBuffer;
+    // Короткий файл (например, 8-секундный луп) не должен обрывать бонус.
+    src.loop = duration < BONUS_DURATION + 0.6;
+    src.connect(this.bonusBus);
+    src.onended = () => {
+      if (this.bonusSource === src) this.bonusSource = null;
+    };
+    src.start(0, startAt);
+    this.bonusSource = src;
+    this.bonusOffset = startAt;
+    this.bonusSourceStartedAt = this.ctx.currentTime;
+  }
+
+  stopBonusSource() {
+    if (!this.bonusSource) return;
+    try {
+      this.bonusSource.onended = null;
+      this.bonusSource.stop();
+    } catch {
+      /* already stopped */
+    }
+    this.bonusSource = null;
+  }
+
+  stopBonusFallback() {
+    if (!this.bonusFallbackGain) return;
+    try {
+      this.bonusFallbackGain.disconnect();
+    } catch {
+      /* already disconnected */
+    }
+    this.bonusFallbackGain = null;
+  }
+
+  /**
+   * Запасная тема: 8 тактов в Dm–Bb–F–C на 128 BPM. Звучит иначе, чем
+   * обычный саундтрек, и даёт чёткие удары для визуального бита.
+   */
+  startBonusFallback() {
+    if (!this.ctx || !this.bonusBus) return;
+    this.stopBonusSource();
+    this.stopBonusFallback();
+    this.bonusBuffer = null;
+    this.bonusFallback = true;
+    this.bonusMeta = {
+      file: "",
+      title: "Neon Pulse (встроенная тема)",
+      artist: "Cyberpank Escaper",
+      license: "сгенерировано игрой",
+    };
+    // Отдельный узел на один запуск: при паузе/стопе он отключается, и
+    // заранее запланированные ноты не «просыпаются» при возобновлении.
+    const bus = this.ctx.createGain();
+    bus.gain.value = 1;
+    bus.connect(this.bonusBus);
+    this.bonusFallbackGain = bus;
+
+    const t0 = this.ctx.currentTime + 0.06;
+    const stepDur = 60 / BONUS_TEMPO / 4;
+    const steps = 8 * 16;
+    for (let i = 0; i < steps; i++) {
+      const t = t0 + i * stepDur;
+      const bar = BONUS_BARS[Math.floor(i / 16) % BONUS_BARS.length];
+      const s = i % 16;
+      if (s === 0 || s === 8) this.kick(t, s === 0 ? 0.95 : 0.7, bus);
+      if (s === 4 || s === 12) this.snare(t, s === 12 ? 0.8 : 1, bus);
+      if (s % 2 === 0) this.hat(t, s % 4 === 0 ? 0.65 : 0.32, 0.03, false, bus);
+      if (s % 2 === 0) {
+        const offset = BASS_SEQ[s / 2] ?? 0;
+        this.bass(midi(bar.root + offset - 12), t, stepDur * 1.8, 0.12, bus);
+      }
+      const idx = ARP_SEQ[s] % 4;
+      const note = idx === 3 ? bar.root + 36 : bar.root + 24 + (bar.triad[idx] ?? 0);
+      this.arp(midi(note), t, stepDur * 0.9, 0.036, bus);
+      if (s === 0) {
+        this.pad(
+          bar.triad.map((n) => midi(bar.root + 12 + n)),
+          t,
+          stepDur * 15.5,
+          bus
+        );
+      }
+    }
+  }
+
+  pauseBonus() {
+    if (!this.bonusActive || this.bonusPaused) return;
+    this.bonusPaused = true;
+    this.bonusOffset = this.currentBonusOffset();
+    this.stopBonusSource();
+    this.stopBonusFallback();
+    this.applyVolumes();
+  }
+
+  resumeBonus() {
+    if (!this.bonusActive || !this.bonusPaused) return;
+    this.bonusPaused = false;
+    this.applyVolumes();
+    if (this.bonusBuffer) this.startBonusSource(this.bonusOffset);
+    else this.startBonusFallback();
+  }
+
+  currentBonusOffset() {
+    if (!this.bonusBuffer || !this.bonusSource) return this.bonusOffset || 0;
+    const duration = this.bonusBuffer.duration || 1;
+    const played = this.ctx.currentTime - this.bonusSourceStartedAt + (this.bonusOffset || 0);
+    return duration > 0 ? played % duration : 0;
+  }
+
+  stopBonusMusic(immediate = false) {
+    this.bonusToken += 1;
+    this.bonusActive = false;
+    this.bonusPaused = false;
+    this.bonusFade = 0;
+    this.bonusRemaining = 0;
+    this.bonusPulse = 0;
+    this.stopBonusSource();
+    this.stopBonusFallback();
+    this.bonusBuffer = null;
+    this.bonusMeta = null;
+    this.bonusFallback = false;
+    if (this.bonusBus && this.ctx) {
+      const t = this.ctx.currentTime;
+      this.bonusBus.gain.cancelScheduledValues(t);
+      this.bonusBus.gain.setTargetAtTime(0.0001, t, immediate ? 0.03 : 0.12);
+    }
+    this.applyVolumes();
+  }
+
+  updateBonus(dt) {
+    if (!this.bonusActive) return;
+    if (this.bonusPaused) return;
+    this.bonusElapsed += dt;
+    this.bonusRemaining = Math.max(0, this.bonusRemaining - dt);
+    if (this.bonusRemaining <= 0) {
+      this.stopBonusMusic();
+      return;
+    }
+
+    if (!this.bonusAnalyser || !this.bonusData) return;
+    this.bonusAnalyser.getByteFrequencyData(this.bonusData);
+    let sum = 0;
+    const bins = Math.min(12, this.bonusData.length);
+    for (let i = 1; i < bins; i++) sum += this.bonusData[i];
+    const energy = sum / Math.max(1, (bins - 1) * 255);
+    const avg = this.bonusEnergyAvg * 0.9 + energy * 0.1;
+    const now = this.bonusElapsed;
+    if (energy > avg * 1.28 + 0.045 && now - this.bonusLastBeatAt > 0.2) {
+      this.bonusBeat += 1;
+      this.bonusLastBeatAt = now;
+      this.bonusPulse = 1;
+    } else {
+      this.bonusPulse = Math.max(0, this.bonusPulse - dt * 3.4);
+    }
+    this.bonusEnergyAvg = avg;
+
+    // Тихий трек/пауза в музыке не должны оставлять экран без пульса.
+    if (now - this.bonusLastBeatAt > 1.15) {
+      const phase = (now * 2) % 1;
+      this.bonusPulse = Math.pow(1 - phase, 2);
+    }
+  }
+
+  bonusVisual() {
+    return {
+      active: this.bonusActive && !this.bonusPaused,
+      pulse: this.bonusPulse,
+      beat: this.bonusBeat,
+      elapsed: this.bonusElapsed,
+      remaining: this.bonusRemaining,
+      track: this.bonusMeta,
+      fallback: this.bonusFallback,
+    };
   }
 
   schedule() {
@@ -259,7 +613,7 @@ export class AudioEngine {
     }
   }
 
-  kick(time, gain = 1) {
+  kick(time, gain = 1, bus = this.musicBus) {
     const ctx = this.ctx;
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
@@ -270,16 +624,16 @@ export class AudioEngine {
     g.gain.linearRampToValueAtTime(0.62 * gain, time + 0.004);
     g.gain.exponentialRampToValueAtTime(0.0001, time + 0.34);
     osc.connect(g);
-    g.connect(this.musicBus);
+    g.connect(bus);
     osc.start(time);
     osc.stop(time + 0.4);
 
     // click transient
-    this.noiseHit(time, 0.04, 0.1 * gain, "lowpass", 1200);
+    this.noiseHit(time, 0.04, 0.1 * gain, "lowpass", 1200, 0.7, bus);
   }
 
-  snare(time, gain = 1) {
-    this.noiseHit(time, 0.16, 0.24 * gain, "bandpass", 1900, 0.9);
+  snare(time, gain = 1, bus = this.musicBus) {
+    this.noiseHit(time, 0.16, 0.24 * gain, "bandpass", 1900, 0.9, bus);
     const ctx = this.ctx;
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
@@ -290,20 +644,20 @@ export class AudioEngine {
     g.gain.linearRampToValueAtTime(0.13 * gain, time + 0.004);
     g.gain.exponentialRampToValueAtTime(0.0001, time + 0.14);
     osc.connect(g);
-    g.connect(this.musicBus);
+    g.connect(bus);
     osc.start(time);
     osc.stop(time + 0.16);
   }
 
-  hat(time, gain = 1, decay = 0.035, open = false) {
-    this.noiseHit(time, open ? 0.22 : decay, (open ? 0.09 : 0.055) * gain, "highpass", 7800);
+  hat(time, gain = 1, decay = 0.035, open = false, bus = this.musicBus) {
+    this.noiseHit(time, open ? 0.22 : decay, (open ? 0.09 : 0.055) * gain, "highpass", 7800, 0.7, bus);
   }
 
   crash(time) {
     this.noiseHit(time, 1.4, 0.075, "highpass", 5200, 0.4);
   }
 
-  noiseHit(time, dur, gain, filterType, freq, q = 0.7) {
+  noiseHit(time, dur, gain, filterType, freq, q = 0.7, bus = this.musicBus) {
     const ctx = this.ctx;
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -317,12 +671,12 @@ export class AudioEngine {
     g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
     src.connect(filter);
     filter.connect(g);
-    g.connect(this.musicBus);
+    g.connect(bus);
     src.start(time);
     src.stop(time + dur + 0.02);
   }
 
-  bass(freq, time, dur, gain) {
+  bass(freq, time, dur, gain, bus = this.musicBus) {
     const ctx = this.ctx;
     const osc = ctx.createOscillator();
     const osc2 = ctx.createOscillator();
@@ -346,14 +700,14 @@ export class AudioEngine {
     osc.connect(filter);
     osc2.connect(filter);
     filter.connect(g);
-    g.connect(this.musicBus);
+    g.connect(bus);
     osc.start(time);
     osc2.start(time);
     osc.stop(time + dur + 0.02);
     osc2.stop(time + dur + 0.02);
   }
 
-  arp(freq, time, dur, gain) {
+  arp(freq, time, dur, gain, bus = this.musicBus) {
     const ctx = this.ctx;
     const osc = ctx.createOscillator();
     const filter = ctx.createBiquadFilter();
@@ -369,13 +723,13 @@ export class AudioEngine {
     g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
     osc.connect(filter);
     filter.connect(g);
-    g.connect(this.musicBus);
-    g.connect(this.delaySend);
+    g.connect(bus);
+    if (bus === this.musicBus && this.delaySend) g.connect(this.delaySend);
     osc.start(time);
     osc.stop(time + dur + 0.02);
   }
 
-  pad(freqs, time, dur) {
+  pad(freqs, time, dur, bus = this.musicBus) {
     const ctx = this.ctx;
     const g = ctx.createGain();
     const filter = ctx.createBiquadFilter();
@@ -387,7 +741,7 @@ export class AudioEngine {
     g.gain.setValueAtTime(0.032, time + dur - 0.5);
     g.gain.linearRampToValueAtTime(0.0001, time + dur);
     filter.connect(g);
-    g.connect(this.musicBus);
+    g.connect(bus);
     freqs.forEach((f, i) => {
       const osc = ctx.createOscillator();
       osc.type = "sawtooth";
@@ -412,6 +766,12 @@ export class AudioEngine {
       case "coin":
         this.blip(t, 1180, 0.09, 0.14, "sine");
         this.blip(t + 0.055, 1760, 0.12, 0.11, "sine");
+        break;
+      case "bonus":
+        [523, 659, 784, 1047].forEach((f, i) =>
+          this.blip(t + i * 0.07, f, 0.22, 0.12, "triangle")
+        );
+        this.sweepNoise(t + 0.06, 0.4, 0.06, 600, 5200, "highpass");
         break;
       case "jump": {
         const ctx = this.ctx;

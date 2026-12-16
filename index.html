@@ -163,9 +163,12 @@
             <div class="group-title"><span>04</span>Аккаунт</div>
             <p class="settings-note">
               Позывной: <b data-player-name>—</b>. Пароль хранится в облаке
-              в виде хэша и спрашивается при каждом входе.
+              в виде хэша; при входе устройство можно сделать доверенным.
             </p>
-            <button class="btn btn-ghost btn-sm" data-action="change-password" type="button">Сменить пароль</button>
+            <div class="account-actions">
+              <button class="btn btn-ghost btn-sm" data-action="change-password" type="button">Сменить пароль</button>
+              <button class="btn btn-ghost btn-sm" data-action="forget-device" type="button">Забыть это устройство</button>
+            </div>
           </div>
         </div>
 
@@ -406,6 +409,11 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 21 12 12 22 3 12Z"/></svg>
             <span class="boost-label">×2 МОНЕТЫ</span>
             <i class="boost-bar"><b id="double-bar"></b></i>
+          </div>
+          <div class="hud-boost hud-bonus" id="hud-bonus" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l10-2v3L9 8M9 18a3 3 0 1 1-3-3M19 16a3 3 0 1 1-3-3"/></svg>
+            <span class="boost-label">НЕОН-БИТ</span>
+            <i class="boost-bar"><b id="bonus-bar"></b></i>
           </div>
           <div class="hud-coins">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 21 12 12 22 3 12Z"/></svg>
@@ -708,6 +716,15 @@
             </button>
           </div>
         </div>
+
+        <label class="switch-row account-trust" id="account-trust-row">
+          <input type="checkbox" id="account-trust" checked />
+          <span class="switch" aria-hidden="true"></span>
+          <span class="account-trust-text">
+            Доверять этому устройству
+            <small>Пароль не понадобится при следующем входе на этом устройстве.</small>
+          </span>
+        </label>
 
         <div class="name-error" id="account-error">Неверный пароль</div>
         <div class="name-hint" id="account-hint">Пароль хранится в облаке в виде хэша.</div>

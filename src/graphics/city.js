@@ -28,6 +28,52 @@ function makeRoofMaterial() {
   });
 }
 
+/** Собирает неоновые материалы города для бонусной перекраски в такт. */
+function collectNeonMaterials(root) {
+  const seen = new Set();
+  const entries = [];
+  root.traverse((obj) => {
+    const materials = Array.isArray(obj.material)
+      ? obj.material
+      : obj.material
+        ? [obj.material]
+        : [];
+    for (const material of materials) {
+      if (!material || seen.has(material)) continue;
+      const emissiveSum = material.emissive
+        ? material.emissive.r + material.emissive.g + material.emissive.b
+        : 0;
+      if (
+        material.emissive &&
+        (Number(material.emissiveIntensity) || 0) >= 0.6 &&
+        emissiveSum > 0.05
+      ) {
+        seen.add(material);
+        entries.push({
+          material,
+          kind: "emissive",
+          base: material.emissive.clone(),
+          intensity: Number(material.emissiveIntensity) || 1,
+        });
+      } else if (
+        material.isMeshBasicMaterial &&
+        !material.isSpriteMaterial &&
+        material.color &&
+        material.color.r + material.color.g + material.color.b > 0.9
+      ) {
+        seen.add(material);
+        entries.push({
+          material,
+          kind: "color",
+          base: material.color.clone(),
+          intensity: 1,
+        });
+      }
+    }
+  });
+  return entries;
+}
+
 export class City {
   constructor(parent, { density = 1, menu = false } = {}) {
     this.group = new THREE.Group();
@@ -43,6 +89,7 @@ export class City {
     this.buildArches();
     this.buildSkyline();
     this.buildDrones();
+    this.neonMaterials = collectNeonMaterials(this.group);
   }
 
   /* ------------------------------------------------------------ */

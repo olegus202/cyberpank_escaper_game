@@ -728,6 +728,54 @@ export class Leaderboard {
     }
   }
 
+  /* ------------------------------------------------------------------ */
+  /*  Доверенное устройство                                              */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * В облаке лежит только соль и хэш случайного токена устройства.
+   * Сам токен остаётся в localStorage — украсть строку аккаунта недостаточно,
+   * чтобы войти без пароля.
+   */
+  trustKey(name) {
+    return `device-trust:${playerKey(name)}`;
+  }
+
+  async deviceTrust(name) {
+    if (!this.backend) return { ok: false, reason: "off" };
+    try {
+      const row = await this.backend.content(this.trustKey(name));
+      if (!row || !row.hash || !row.salt) return { ok: true, row: null };
+      return { ok: true, row: { hash: String(row.hash), salt: String(row.salt) } };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
+  async saveDeviceTrust(name, tokenHash, salt) {
+    if (!this.backend) return { ok: false, reason: "off" };
+    try {
+      await this.backend.setContent(this.trustKey(name), {
+        hash: String(tokenHash || ""),
+        salt: String(salt || ""),
+        ts: Date.now(),
+      });
+      return { ok: true };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
+  async clearDeviceTrust(name) {
+    if (!this.backend) return { ok: false, reason: "off" };
+    try {
+      await this.backend.setContent(this.trustKey(name), { hash: "", salt: "", ts: Date.now() });
+      return { ok: true };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
   async setRole(name, role, grantedBy = "") {
     if (!this.backend) return { ok: false, reason: "off" };
     try {

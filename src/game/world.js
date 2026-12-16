@@ -83,6 +83,7 @@ export class World {
       onPoliceSiren = null,
       onMagnet = null,
       onDouble = null,
+      onBonus = null,
     } = {}
   ) {
     this.scene = scene;
@@ -94,6 +95,7 @@ export class World {
     this.onPoliceSiren = onPoliceSiren;
     this.onMagnet = onMagnet;
     this.onDouble = onDouble;
+    this.onBonus = onBonus;
     this.group = new THREE.Group();
     scene.add(this.group);
 
@@ -111,6 +113,13 @@ export class World {
     this.nextShield = rand(200, 300);
     this.nextMagnet = rand(260, 420);
     this.nextDouble = rand(320, 500);
+    this.nextBonus = rand(1200, 2200);
+    // бонус «НЕОН-БИТ» спавнится только когда игра разрешает: на улице и
+    // с запасом до следующего портала, чтобы эффект не наложился на локацию
+    this.bonusAllowed = false;
+    this.bonusNeon = [];
+    this.bonusNeonDirty = false;
+    this._bonusColor = new THREE.Color();
     this.time = 0;
     this.police = null;
     this.policeShotHit = false;
@@ -145,6 +154,7 @@ export class World {
     this.city = new City(this.group);
     this.buildSewer();
     this.buildDashes();
+    this.collectBonusNeon();
     this.reset();
   }
 
@@ -372,6 +382,39 @@ export class World {
         color: 0xffa64d,
         transparent: true,
         opacity: 0.6,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+      bonusCore: emissive(0xffd166, 2.6, 0x1a1203),
+      bonusRing: emissive(0xff58d0, 2.2, 0x1a0314),
+      bonusBeam: new THREE.MeshBasicMaterial({
+        map: beamTexture(),
+        color: 0xffe39a,
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        fog: false,
+        toneMapped: false,
+      }),
+      bonusBeamSoft: new THREE.MeshBasicMaterial({
+        map: beamTexture(),
+        color: 0xff58d0,
+        transparent: true,
+        opacity: 0.42,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        fog: false,
+        toneMapped: false,
+      }),
+      bonusGlow: new THREE.SpriteMaterial({
+        map: glowTexture(),
+        color: 0xffd166,
+        transparent: true,
+        opacity: 0.7,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         toneMapped: false,
@@ -920,6 +963,7 @@ export class World {
     this.nextShield = Math.max(this.nextShield, this.distance + rand(100, 220));
     this.nextMagnet = Math.max(this.nextMagnet, this.distance + rand(120, 260));
     this.nextDouble = Math.max(this.nextDouble, this.distance + rand(120, 260));
+    this.nextBonus = Math.max(this.nextBonus, this.distance + rand(1200, 2200));
   }
 
   setRoofMode(enabled) {
@@ -1177,6 +1221,8 @@ export class World {
     this.nextShield = rand(200, 300);
     this.nextMagnet = rand(260, 420);
     this.nextDouble = rand(320, 500);
+    this.nextBonus = rand(1200, 2200);
+    this.bonusAllowed = false;
     this.policeShotHit = false;
     this.magnetActive = false;
     this.doubleCoins = false;
@@ -1341,6 +1387,21 @@ export class World {
           this.trySpawnPowerup("double", SPAWN_Z);
         }
       }
+      // «НЕОН-БИТ» — только улица и только окно без портала/локации.
+      // Проверка `bonusAllowed` приходит из gameScene и обновляется каждый кадр.
+      if (
+        !this.sewerMode &&
+        !this.roofMode &&
+        !this.roofTransition &&
+        this.bonusAllowed &&
+        this.distance >= this.nextBonus
+      ) {
+        if (spawnedHere) {
+          this.nextBonus = this.distance + rand(90, 180);
+        } else {
+          this.trySpawnPowerup("bonus", SPAWN_Z);
+        }
+      }
     }
 
     // --- obstacles ---
@@ -1451,6 +1512,8 @@ export class World {
     this.mats.boostBeamSoft.opacity = 0.38 * beamPulse;
     this.mats.shieldBeam.opacity = 0.8 * beamPulse;
     this.mats.shieldBeamSoft.opacity = 0.38 * beamPulse;
+    this.mats.bonusBeam.opacity = 0.9 * beamPulse;
+    this.mats.bonusBeamSoft.opacity = 0.45 * beamPulse;
     for (let i = this.pickups.length - 1; i >= 0; i--) {
       const u = this.pickups[i];
       u.z += dz;
@@ -2596,6 +2659,13 @@ export class World {
         beamSoft: this.mats.doubleBeamSoft,
         halo: this.mats.doubleGlow,
       },
+      bonus: {
+        core: this.mats.bonusCore,
+        ring: this.mats.bonusRing,
+        beam: this.mats.bonusBeam,
+        beamSoft: this.mats.bonusBeamSoft,
+        halo: this.mats.bonusGlow,
+      },
     };
     const mats = palettes[kind] || palettes.shield;
 
@@ -2655,7 +2725,9 @@ export class World {
           ? "nextShield"
           : kind === "magnet"
             ? "nextMagnet"
-            : "nextDouble";
+            : kind === "bonus"
+              ? "nextBonus"
+              : "nextDouble";
     const delay =
       kind === "boost"
         ? rand(600, 900)
@@ -2663,7 +2735,9 @@ export class World {
           ? rand(450, 650) * (this.shieldGapScale || 1)
           : kind === "magnet"
             ? rand(520, 820)
-            : rand(560, 860);
+            : kind === "bonus"
+              ? rand(3600, 5600)
+              : rand(560, 860);
 
     const free = [0, 1, 2].filter((lane) => !this.laneIsBlocked(lane, z));
     if (free.length === 0) {
@@ -2675,6 +2749,116 @@ export class World {
     this.addPowerup(kind, lane, z + rand(-2, 2));
     this[nextKey] = this.distance + delay;
     return true;
+  }
+
+  /** Убирает бонусные пикапы при входе в локацию/портал и откладывает спавн. */
+  clearBonusPickups() {
+    for (let i = this.pickups.length - 1; i >= 0; i--) {
+      if (this.pickups[i].kind !== "bonus") continue;
+      this.group.remove(this.pickups[i].group);
+      this.pickups.splice(i, 1);
+    }
+    this.nextBonus = this.distance + rand(1200, 2200);
+    this.bonusAllowed = false;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /*  NEON RECOLOR: все неоновые материалы меняют цвет в такт бонусу   */
+  /* ---------------------------------------------------------------- */
+
+  collectBonusNeon() {
+    const list = [];
+    const seen = new Set();
+    const add = (material, kind = "emissive") => {
+      if (!material || seen.has(material)) return;
+      if (kind === "emissive") {
+        if (!material.emissive) return;
+        seen.add(material);
+        list.push({
+          material,
+          kind,
+          base: material.emissive.clone(),
+          intensity: Number(material.emissiveIntensity) || 1,
+        });
+      } else {
+        if (!material.color) return;
+        seen.add(material);
+        list.push({ material, kind, base: material.color.clone(), intensity: 1 });
+      }
+    };
+
+    const emissiveKeys = [
+      "amber",
+      "magenta",
+      "cyan",
+      "white",
+      "orange",
+      "red",
+      "gateBeam",
+      "roofEdge",
+      "roofEdgePink",
+      "roofVentGlow",
+      "sewerNeon",
+      "targetRing",
+      "targetHot",
+      "roboRed",
+      "roboAmber",
+      "roboCyan",
+      "civDroneGlow",
+      "policeRed",
+      "policeBlue",
+      "policeLamp",
+    ];
+    for (const key of emissiveKeys) {
+      const material = this.mats[key];
+      if (material) add(material, "emissive");
+    }
+    for (const key of ["underglow", "screen"]) {
+      const material = this.mats[key];
+      if (material) add(material, "color");
+    }
+
+    // City собирает свои неоновые материалы при постройке: вывески, полосы,
+    // фонари и голограммы. Они тоже участвуют в перекраске.
+    for (const entry of this.city?.neonMaterials || []) {
+      if (!entry || !entry.material || seen.has(entry.material)) continue;
+      seen.add(entry.material);
+      list.push(entry);
+    }
+
+    this.bonusNeon = list;
+    this.bonusNeonDirty = false;
+  }
+
+  setBonusVisual(visual) {
+    if (!this.bonusNeon.length) return;
+    const active = Boolean(visual?.active);
+    if (!active) {
+      if (!this.bonusNeonDirty) return;
+      for (const entry of this.bonusNeon) {
+        if (entry.kind === "emissive") {
+          entry.material.emissive.copy(entry.base);
+          entry.material.emissiveIntensity = entry.intensity;
+        } else {
+          entry.material.color.copy(entry.base);
+        }
+      }
+      this.bonusNeonDirty = false;
+      return;
+    }
+
+    const pulse = clamp(Number(visual.pulse) || 0, 0, 1);
+    const hue = ((Number(visual.beat) || 0) * 53) % 360;
+    const color = this._bonusColor.setHSL(hue / 360, 0.95, 0.52 + pulse * 0.16);
+    for (const entry of this.bonusNeon) {
+      if (entry.kind === "emissive") {
+        entry.material.emissive.copy(color);
+        entry.material.emissiveIntensity = entry.intensity * (0.85 + pulse * 1.0);
+      } else {
+        entry.material.color.copy(color);
+      }
+    }
+    this.bonusNeonDirty = true;
   }
 
   collectPickups(player) {
@@ -2692,6 +2876,7 @@ export class World {
         shield: 0x62ffc4,
         magnet: 0xff4b5c,
         double: 0xffa64d,
+        bonus: 0xffd166,
       };
       const burst = glowSprite(burstColors[u.kind] || 0x62ffc4, 2.1, 0.9);
       burst.position.set(u.x, 1.0, u.z);
@@ -2706,6 +2891,8 @@ export class World {
         if (this.onMagnet) this.onMagnet();
       } else if (u.kind === "double") {
         if (this.onDouble) this.onDouble();
+      } else if (u.kind === "bonus") {
+        if (this.onBonus) this.onBonus();
       }
     }
   }

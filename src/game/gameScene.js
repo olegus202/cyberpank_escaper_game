@@ -85,6 +85,7 @@ export class GameScene {
     this.locationT = 0;
     this.transitionIndex = 0;
     this.wrapT = 0;
+    this.bonusWasActive = false;
 
     this.buildLights();
     buildSky(this.scene, { moon: true, stars: 900 });
@@ -113,6 +114,9 @@ export class GameScene {
       },
       onDouble: () => {
         this.activateDouble();
+      },
+      onBonus: () => {
+        this.activateBonus();
       },
     });
 
@@ -558,6 +562,10 @@ export class GameScene {
   /* ---------------------------------------------------------------- */
   reset() {
     this.world.reset();
+    this.app.audio.stopBonusMusic(true);
+    this.bonusWasActive = false;
+    this.world.clearBonusPickups();
+    this.world.setBonusVisual(null);
     this.phase = "running";
     this.crashType = null;
     this.elapsed = 0;
@@ -810,6 +818,41 @@ export class GameScene {
   }
 
   /* ---------------------------------------------------------------- */
+  /*  НЕОН-БИТ: 15 секунд другой музыки и бит-визуала на поверхности   */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * Бонус живёт только на улице и только если до следующего портала
+   * достаточно места: иначе его эффект наложился бы на канализацию/крыши.
+   */
+  bonusWindowOpen() {
+    return (
+      this.phase === "running" &&
+      !this.world.sewerMode &&
+      !this.world.roofMode &&
+      !this.world.roofTransition &&
+      !this.portal &&
+      !this.locationKind &&
+      !this.locationActive &&
+      !this.locationExiting &&
+      this.nextTransitionAt - this.world.distance > 220 + 15 * this.speed
+    );
+  }
+
+  activateBonus() {
+    if (!this.bonusWindowOpen()) return;
+    this.bonusWasActive = true;
+    this.app.audio.playBonusMusic();
+    this.app.onBonusStarted();
+  }
+
+  cancelBonus() {
+    if (!this.app.audio.bonusActive) return;
+    this.app.audio.stopBonusMusic();
+    this.bonusWasActive = false;
+  }
+
+  /* ---------------------------------------------------------------- */
   /*  Админские ручки: работают только из паузы, не трогают облако     */
   /* ---------------------------------------------------------------- */
 
@@ -919,6 +962,7 @@ export class GameScene {
   /* ---------------------------------------------------------------- */
   crash(type = null) {
     if (this.phase !== "running") return;
+    this.cancelBonus();
     this.crashType = type;
     this.phase = "crashing";
     this.crashT = 0;
@@ -948,6 +992,10 @@ export class GameScene {
    */
   spawnLocationPortal() {
     if (this.portal || this.locationActive || this.phase !== "running") return;
+    // портал не должен пересечься с бонусным эффектом: гасим музыку/визуал
+    // и убираем неоновые пикапы, которые ещё едут к игроку
+    this.cancelBonus();
+    this.world.clearBonusPickups();
     const kind = Math.random() < (this.roofChance ?? 0.5) ? "roof" : "sewer";
     this.transitionIndex += 1;
     this.nextTransitionAt =
@@ -971,6 +1019,8 @@ export class GameScene {
   /* ---------------------------------------------------------------- */
   startSewerEntry() {
     if (this.locationKind || this.phase !== "running") return;
+    this.cancelBonus();
+    this.world.clearBonusPickups();
     this.locationKind = "sewer";
     this.locationActive = false;
     this.locationExiting = false;
@@ -1010,6 +1060,8 @@ export class GameScene {
   /* ---------------------------------------------------------------- */
   startSewerExit() {
     if (this.phase !== "running") return;
+    this.cancelBonus();
+    this.world.clearBonusPickups();
     this.sewerT = 0;
     this.phase = "sewerOut";
     // канализацию прошли: выход начался до того, как игрок поднялся наверх
@@ -1028,6 +1080,8 @@ export class GameScene {
   /* ---------------------------------------------------------------- */
   startRoofEntry() {
     if (this.locationKind || this.phase !== "running") return;
+    this.cancelBonus();
+    this.world.clearBonusPickups();
     this.locationKind = "roof";
     this.locationActive = false;
     this.locationExiting = false;
@@ -1054,6 +1108,8 @@ export class GameScene {
   /* ---------------------------------------------------------------- */
   startRoofExit() {
     if (this.phase !== "running") return;
+    this.cancelBonus();
+    this.world.clearBonusPickups();
     this.locationT = 0;
     this.phase = "roofDown";
     this.roofCompleted = true;
@@ -1075,6 +1131,7 @@ export class GameScene {
    */
   startWrap(hit) {
     if (this.phase !== "running") return;
+    this.cancelBonus();
     this.phase = "wrapped";
     this.crashType = "wrap";
     this.wrapT = 0;
@@ -1102,6 +1159,7 @@ export class GameScene {
   /* ---------------------------------------------------------------- */
   startNuke() {
     if (this.phase !== "running") return;
+    this.cancelBonus();
     // запуск ракеты засчитывается квесту: счёт фиксируется, но счётчики
     // забега должны пережить развилку и попасть на экран поражения
     this.nukeLaunched = 1;
@@ -1142,6 +1200,18 @@ export class GameScene {
     this.time += dt;
     this.runCustomSkinCode(dt);
 
+    // Бонусная музыка тикает вместе с игрой: при паузе GameScene.update не
+    // вызывается, поэтому таймер замирает, а pauseBonus() глушит шину.
+    this.app.audio.updateBonus(dt);
+    const bonusVisual = this.app.audio.bonusVisual();
+    if (this.bonusWasActive && !bonusVisual.active) {
+      this.bonusWasActive = false;
+      this.app.onBonusEnded();
+    } else if (bonusVisual.active) {
+      this.bonusWasActive = true;
+    }
+    this.world.setBonusVisual(bonusVisual);
+
     if (this.phase === "running") {
       this.elapsed += dt;
       const baseSpeed =
@@ -1159,6 +1229,7 @@ export class GameScene {
 
       this.updatePlayer(dt);
       if (this.phase === "running") {
+        this.world.bonusAllowed = this.bonusWindowOpen();
         this.world.update(dt, this.speed, this.player);
         if (this.world.policeShotHit) {
           this.world.policeShotHit = false;
@@ -1799,6 +1870,14 @@ export class GameScene {
 
     const targetFov = 58 + clamp((this.speed - START_SPEED) * 0.3, 0, 8);
     this.camera.fov = damp(this.camera.fov, targetFov, 2.5, dt);
+    // НЕОН-БИТ: на каждом бите камера чуть наезжает и отъезжает обратно
+    const bonusVisual = this.app.audio.bonusVisual();
+    if (bonusVisual.active) {
+      const pulse = clamp(bonusVisual.pulse, 0, 1);
+      this.camera.position.z -= pulse * 0.7;
+      this.camera.position.y += pulse * 0.06;
+      this.camera.fov -= pulse * 4.5;
+    }
     this.camera.updateProjectionMatrix();
   }
 

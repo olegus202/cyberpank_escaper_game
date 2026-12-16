@@ -20,7 +20,7 @@ import {
   sortLabel,
   SORTS,
 } from "./core/leaderboard.js";
-import { isPasswordValid, PASSWORD_LIMITS } from "./core/password.js";
+import { isPasswordValid, PASSWORD_LIMITS, hashPassword, createSalt } from "./core/password.js";
 import { Profile } from "./core/profile.js";
 import {
   LOGIN_CYCLE,
@@ -106,6 +106,9 @@ const QUEST_PROGRESS_KEY = "cyberpank-escaper.quests.v1";
 
 /** Серия ежедневных входов и её награды — тоже локальные. */
 const LOGIN_STATE_KEY = "cyberpank-escaper.login.v1";
+
+/** Доверенное устройство: локальный токен, в облаке — только его хэш. */
+const DEVICE_TRUST_KEY = "cyberpank-escaper.trust.v1";
 
 export class App {
   constructor() {
@@ -299,7 +302,9 @@ export class App {
       hudMagnet: document.getElementById("hud-magnet"),
       magnetBar: document.getElementById("magnet-bar"),
       hudDouble: document.getElementById("hud-double"),
+      hudBonus: document.getElementById("hud-bonus"),
       doubleBar: document.getElementById("double-bar"),
+      bonusBar: document.getElementById("bonus-bar"),
       hudShield: document.getElementById("hud-shield"),
       hudPolice: document.getElementById("hud-police"),
       hudScreen: document.getElementById("screen-hud"),
@@ -360,6 +365,8 @@ export class App {
       accountPass: document.getElementById("account-pass"),
       accountRepeat: document.getElementById("account-repeat"),
       accountPassLabel: document.getElementById("account-pass-label"),
+      accountTrustRow: document.getElementById("account-trust-row"),
+      accountTrust: document.getElementById("account-trust"),
       accountError: document.getElementById("account-error"),
       accountHint: document.getElementById("account-hint"),
       accountSubmit: document.getElementById("account-submit"),
@@ -475,6 +482,14 @@ export class App {
     flash.id = "hit-flash";
     document.body.appendChild(flash);
     this.dom.hitFlash = flash;
+
+    // бонусный оверлей: выше 3D и скан-линий, но ниже HUD (#ui z-index: 10)
+    const bonusFx = document.createElement("div");
+    bonusFx.id = "fx-bonus";
+    bonusFx.setAttribute("aria-hidden", "true");
+    document.body.appendChild(bonusFx);
+    this.dom.bonusFx = bonusFx;
+    this.bonusFxShown = false;
     this.toastTimer = null;
   }
 
@@ -587,6 +602,12 @@ export class App {
         }
       });
       input.addEventListener("input", () => this.clearAccountError());
+    });
+    // снятая галочка — это отзыв доверия, даже если окно потом закрыли
+    this.dom.accountTrust.addEventListener("change", () => {
+      if (this.dom.accountTrust.checked) return;
+      const name = getName();
+      if (name) this.revokeDeviceTrust(name);
     });
     this.dom.accountModal.addEventListener("click", (event) => {
       if (event.target === this.dom.accountModal) this.closeAccountModal();
@@ -880,6 +901,9 @@ export class App {
       case "change-password":
         this.requestPasswordChange();
         break;
+      case "forget-device":
+        this.forgetDeviceTrust();
+        break;
       case "account-submit":
         this.submitAccount();
         break;
@@ -1129,6 +1153,7 @@ export class App {
     this.state = "paused";
     this.showScreens(["hud", "pause"]);
     this.audio.setDucked(true);
+    this.audio.pauseBonus();
     this.audio.sfx("click");
     // если статус сняли в облаке, панель должна погаснуть при паузе
     this.refreshAccountRole();
@@ -1140,6 +1165,7 @@ export class App {
     this.state = "playing";
     this.showScreens(["hud"]);
     this.audio.setDucked(false);
+    this.audio.resumeBonus();
     this.audio.sfx("click");
   }
 
@@ -1155,6 +1181,8 @@ export class App {
     this.dom.choiceScore.textContent = formatNumber(CHOICE_SCORE);
     this.showScreens(["hud", "choice"]);
     this.audio.setDucked(true);
+    this.audio.stopBonusMusic();
+    if (this.dom.hudBonus) this.dom.hudBonus.hidden = true;
     this.audio.sfx("alarm");
   }
 
@@ -1172,6 +1200,7 @@ export class App {
     this.state = "ending";
     this.showScreens(["hud"]);
     this.audio.setDucked(true);
+    this.audio.stopBonusMusic();
     this.game.startNuke();
   }
 
@@ -1229,6 +1258,7 @@ export class App {
     this.transition(() => {
       this.active = this.menu;
       this.state = "menu";
+      this.audio.stopBonusMusic();
       this.showScreens(["menu"]);
       this.dom.hudPolice.hidden = true;
       this.updateBestUI();
@@ -1242,6 +1272,7 @@ export class App {
 
   handleGameOver(stats, type = "crash") {
     if (this.state !== "playing" && this.state !== "ending") return;
+    this.audio.stopBonusMusic();
     const scoring = !this.runNonScoring;
     const isRecord = scoring ? this.settings.submitScore(stats.score) : false;
     this.state = "gameover";
@@ -1249,6 +1280,7 @@ export class App {
     this.dom.hudBoost.hidden = true;
     this.dom.hudMagnet.hidden = true;
     this.dom.hudDouble.hidden = true;
+    this.dom.hudBonus.hidden = true;
     this.dom.hudShield.hidden = true;
     this.dom.hudPolice.hidden = true;
     this.dom.hudScreen.classList.remove("police");
@@ -3240,6 +3272,84 @@ export class App {
     if (this.isAdminMode()) this.runNonScoring = true;
   }
 
+  /* ---------------------------------------------------------------- */
+  /*  Доверенное устройство                                            */
+  /* ---------------------------------------------------------------- */
+
+  readDeviceTrust() {
+    try {
+      const raw = localStorage.getItem(DEVICE_TRUST_KEY);
+      if (!raw) return null;
+      const data = JSON.parse(raw);
+      if (!data?.player || !data?.token) return null;
+      return { player: playerKey(data.player), token: String(data.token) };
+    } catch {
+      return null;
+    }
+  }
+
+  writeDeviceTrust(name, token) {
+    try {
+      localStorage.setItem(
+        DEVICE_TRUST_KEY,
+        JSON.stringify({ player: playerKey(name), token, ts: Date.now() })
+      );
+    } catch {
+      /* приватный режим — просто не запоминаем устройство */
+    }
+  }
+
+  clearLocalDeviceTrust() {
+    try {
+      localStorage.removeItem(DEVICE_TRUST_KEY);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async rememberDeviceTrust(name) {
+    const token = `${createSalt()}${createSalt()}`;
+    const salt = createSalt();
+    const res = await this.leaderboard.saveDeviceTrust(name, hashPassword(token, salt), salt);
+    if (res.ok) this.writeDeviceTrust(name, token);
+    else this.clearLocalDeviceTrust();
+    return res;
+  }
+
+  async revokeDeviceTrust(name) {
+    this.clearLocalDeviceTrust();
+    if (name) await this.leaderboard.clearDeviceTrust(name);
+  }
+
+  async forgetDeviceTrust() {
+    const name = getName();
+    if (!name) return;
+    const had = Boolean(this.readDeviceTrust());
+    await this.revokeDeviceTrust(name);
+    this.toast(had ? "Устройство больше не доверенное" : "Доверенных устройств нет");
+  }
+
+  async applyTrustChoice(name) {
+    if (this.dom.accountTrust?.checked) return this.rememberDeviceTrust(name);
+    return this.revokeDeviceTrust(name);
+  }
+
+  async tryTrustedLogin(name) {
+    const local = this.readDeviceTrust();
+    if (!local || local.player !== playerKey(name)) return false;
+    const cloud = await this.leaderboard.deviceTrust(name);
+    if (!cloud.ok) return false;
+    if (!cloud.row) {
+      this.clearLocalDeviceTrust();
+      return false;
+    }
+    if (hashPassword(local.token, cloud.row.salt) !== cloud.row.hash) {
+      this.clearLocalDeviceTrust();
+      return false;
+    }
+    return true;
+  }
+
   async openAccountModal(mode = "auto") {
     if (!this.leaderboard.enabled) {
       if (mode === "change") this.toast("Облако не подключено — пароль не сменить");
@@ -3287,7 +3397,26 @@ export class App {
       }
     }
     const hasPass = Boolean(row && row.passHash);
+    const trustedName = getName();
     let target = mode;
+
+    // Доверенное устройство: пароль уже вводили, поэтому облако отдаёт
+    // только хэш токена — сверяем его с локальным токеном и входим без окна.
+    if (
+      hasPass &&
+      !this.isAccountUnlocked() &&
+      (mode === "auto" || mode === "login") &&
+      (await this.tryTrustedLogin(trustedName))
+    ) {
+      if (!this.accountModal) return;
+      this.accountRowRole = row.role || normalizeRole(row);
+      this.accountRowGrantedBy = row.grantedBy || "";
+      this.unlockAccount(trustedName, false);
+      this.closeAccountModal(true);
+      this.toast("Вход по доверенному устройству");
+      return;
+    }
+    if (!this.accountModal) return;
 
     if (mode === "auto" || mode === "login") {
       target = hasPass ? "login" : "set";
@@ -3330,6 +3459,8 @@ export class App {
     this.dom.accountAlt.hidden = busy || isChange;
     this.dom.accountCancel.hidden = busy || !this.accountModal.allowClose;
     this.dom.accountCancel.textContent = offline ? "Продолжить без входа" : "Отмена";
+    this.dom.accountTrustRow.hidden = busy || !(isLogin || isSet || isChange);
+    this.dom.accountTrust.checked = true;
 
     if (busy) {
       this.dom.accountKicker.textContent = "ACCOUNT // CLOUD SYNC";
@@ -3512,6 +3643,7 @@ export class App {
       if (mode === "login") {
         const res = await this.leaderboard.verifyPassword(name, pass);
         if (res.ok) {
+          await this.applyTrustChoice(name);
           this.unlockAccount(name, true);
           this.closeAccountModal(true);
           this.toast("Вход выполнен");
@@ -3524,6 +3656,7 @@ export class App {
           if (renamed) {
             const retry = await this.leaderboard.verifyPassword(renamed, pass);
             if (retry.ok) {
+              await this.applyTrustChoice(renamed);
               this.unlockAccount(renamed, true);
               this.closeAccountModal(true);
               this.toast(`Вход выполнен · новый позывной: ${renamed}`);
@@ -3560,6 +3693,10 @@ export class App {
       }
 
       const wasChange = mode === "change";
+      // Смена пароля всегда сбрасывает старый доверенный токен, иначе
+      // устройство продолжило бы входить со старым паролем.
+      await this.revokeDeviceTrust(name);
+      await this.applyTrustChoice(name);
       this.unlockAccount(name, wasChange);
       this.closeAccountModal(true);
       this.toast(wasChange ? "Пароль изменён" : "Пароль сохранён");
@@ -5668,6 +5805,7 @@ export class App {
     this.dom.hudBoost.hidden = true;
     this.dom.hudMagnet.hidden = true;
     this.dom.hudDouble.hidden = true;
+    this.dom.hudBonus.hidden = true;
     this.dom.hudShield.hidden = true;
     this.dom.hudPolice.hidden = true;
     this.dom.hudScreen.classList.remove("police");
@@ -5714,6 +5852,14 @@ export class App {
       this.dom.hudDouble.hidden = true;
     }
 
+    const bonus = this.audio.bonusVisual();
+    if (bonus.active && bonus.remaining > 0) {
+      this.dom.hudBonus.hidden = false;
+      this.dom.bonusBar.style.width = `${clamp((bonus.remaining / 15) * 100, 0, 100)}%`;
+    } else if (!this.dom.hudBonus.hidden) {
+      this.dom.hudBonus.hidden = true;
+    }
+
     this.dom.hudShield.hidden = !this.game.shield;
   }
 
@@ -5737,6 +5883,15 @@ export class App {
 
   onDoubleStarted() {
     this.toast(`МОНЕТЫ ×2 — удвоенный сбор ${this.durationText(this.game.doubleDuration)} секунд`);
+  }
+
+  onBonusStarted() {
+    this.toast("НЕОН-БИТ · 15 СЕКУНД ДРУГОЙ МУЗЫКИ");
+    this.audio.sfx("bonus");
+  }
+
+  onBonusEnded() {
+    if (this.state === "playing") this.toast("НЕОН-БИТ ЗАВЕРШЁН");
   }
 
   onShieldBreak() {
@@ -5769,6 +5924,35 @@ export class App {
     el.classList.remove("on");
     void el.offsetWidth;
     el.classList.add("on");
+  }
+
+  /**
+   * Бонусный оверлей: цвет вспышки меняется на каждом бите, а яркость и
+   * затемнение пульсируют по громкости низких частот из анализатора.
+   */
+  updateBonusFx() {
+    const el = this.dom.bonusFx;
+    if (!el) return;
+    const visual = this.audio.bonusVisual();
+    if (!visual.active) {
+      if (this.bonusFxShown) {
+        el.classList.remove("on");
+        this.bonusFxShown = false;
+      }
+      return;
+    }
+    if (!this.bonusFxShown) {
+      el.classList.add("on");
+      this.bonusFxShown = true;
+    }
+    const pulse = clamp(Number(visual.pulse) || 0, 0, 1);
+    const hue = (visual.beat * 53 + visual.elapsed * 16) % 360;
+    el.style.setProperty("--bonus-hue", hue.toFixed(1));
+    el.style.setProperty("--bonus-hue2", ((hue + 40) % 360).toFixed(1));
+    el.style.setProperty("--bonus-flash", (0.12 + pulse * 0.3).toFixed(3));
+    el.style.setProperty("--bonus-tint", (0.035 + pulse * 0.09).toFixed(3));
+    el.style.setProperty("--bonus-dark", (0.08 + pulse * 0.34).toFixed(3));
+    el.style.setProperty("--bonus-zoom", (1 + pulse * 0.016).toFixed(4));
   }
 
   /* ================================================================ */
@@ -5905,6 +6089,7 @@ export class App {
 
     this.renderPass.scene = this.active.scene;
     this.renderPass.camera = this.active.camera;
+    this.updateBonusFx();
     if (this.fxPass) this.fxPass.uniforms.uTime.value = this.time;
     this.composer.render(dt);
 
