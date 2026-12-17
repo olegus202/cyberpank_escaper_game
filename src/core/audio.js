@@ -26,6 +26,14 @@ const BONUS_DURATION = 15;
 const BONUS_TEMPO = 128;
 const BONUS_MANIFEST = "music/bonus/tracks.json";
 
+// Музыка админского диско-шара: тот же плейлист CC0, но бесконечный луп.
+// Стартуем не с нуля, а с активной части трека (по умолчанию 30% длины),
+// чтобы сразу играл бит, а не вступление. В tracks.json можно задать
+// startAt (секунды) или startFraction (0..0.9) для конкретного трека.
+const DISCO_START_FRACTION = 0.3;
+const DISCO_TEMPO = 124;
+const DISCO_FALLBACK_BAR = 2;
+
 export class AudioEngine {
   constructor(settings) {
     this.settings = settings;
@@ -71,6 +79,29 @@ export class AudioEngine {
     this.bonusToken = 0;
     this.bonusFallback = false;
     this.bonusFallbackGain = null;
+
+    // --- музыка диско-шара (админ-эффект) ---
+    this.discoBus = null;
+    this.discoAnalyser = null;
+    this.discoData = null;
+    this.discoActive = false;
+    this.discoPaused = false;
+    this.discoFade = 0;
+    this.discoPulse = 0;
+    this.discoBeat = 0;
+    this.discoLastBeatAt = -10;
+    this.discoEnergyAvg = 0;
+    this.discoElapsed = 0;
+    this.discoSource = null;
+    this.discoBuffer = null;
+    this.discoMeta = null;
+    this.discoOffset = 0;
+    this.discoSourceStartedAt = 0;
+    this.discoLastFile = "";
+    this.discoToken = 0;
+    this.discoFallback = false;
+    this.discoFallbackGain = null;
+    this.discoFallbackNext = 0;
   }
 
   ensure() {
@@ -108,6 +139,17 @@ export class AudioEngine {
     this.bonusData = new Uint8Array(this.bonusAnalyser.frequencyBinCount);
     this.bonusBus.connect(this.bonusAnalyser);
     this.bonusAnalyser.connect(master);
+
+    // Диско-шар идёт на своей шине: свой анализатор для пульса лучей и
+    // отдельная громкость, чтобы можно было глушить независимо от бонуса.
+    this.discoBus = ctx.createGain();
+    this.discoBus.gain.value = 0.0001;
+    this.discoAnalyser = ctx.createAnalyser();
+    this.discoAnalyser.fftSize = 256;
+    this.discoAnalyser.smoothingTimeConstant = 0.7;
+    this.discoData = new Uint8Array(this.discoAnalyser.frequencyBinCount);
+    this.discoBus.connect(this.discoAnalyser);
+    this.discoAnalyser.connect(master);
 
     // shared feedback delay for arps
     const delay = ctx.createDelay(1.0);
@@ -196,7 +238,7 @@ export class AudioEngine {
     const { music, sfx } = this.settings.data;
     const t = this.ctx.currentTime;
     const duck = this.ducked ? 0.25 : 1;
-    const proceduralDuck = this.bonusActive ? 0.07 : 1;
+    const proceduralDuck = this.bonusActive || this.discoActive ? 0.07 : 1;
     const musicTarget = music * 0.62 * duck * proceduralDuck;
     this.musicBus.gain.setTargetAtTime(musicTarget, t, 0.08);
     this.sfxBus.gain.setTargetAtTime(sfx * 0.9, t, 0.05);
@@ -204,6 +246,11 @@ export class AudioEngine {
       const bonusTarget =
         this.bonusActive && !this.bonusPaused ? music * 0.92 * duck * this.bonusFade : 0.0001;
       this.bonusBus.gain.setTargetAtTime(Math.max(0.0001, bonusTarget), t, 0.12);
+    }
+    if (this.discoBus) {
+      const discoTarget =
+        this.discoActive && !this.discoPaused ? music * 0.88 * duck * this.discoFade : 0.0001;
+      this.discoBus.gain.setTargetAtTime(Math.max(0.0001, discoTarget), t, 0.12);
     }
   }
 
@@ -533,6 +580,272 @@ export class AudioEngine {
       remaining: this.bonusRemaining,
       track: this.bonusMeta,
       fallback: this.bonusFallback,
+    };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  DISCO MUSIC: бесконечный луп для админского диско-шара             */
+  /* ------------------------------------------------------------------ */
+
+  async playDiscoMusic() {
+    if (!this.ensure()) return { ok: false, reason: "audio" };
+    if (this.ctx.state !== "running") this.ctx.resume().catch(() => {});
+    if (this.discoActive) this.stopDiscoMusic(true);
+
+    this.discoToken += 1;
+    const token = this.discoToken;
+    this.discoActive = true;
+    this.discoPaused = false;
+    this.discoFade = 1;
+    this.discoPulse = 1;
+    this.discoBeat = 0;
+    this.discoLastBeatAt = -10;
+    this.discoEnergyAvg = 0;
+    this.discoElapsed = 0;
+    this.discoOffset = 0;
+    this.discoBuffer = null;
+    this.discoMeta = null;
+    this.discoFallback = false;
+    this.applyVolumes();
+
+    // Сразу запускаем встроенный луп, чтобы не было тишины, пока грузится
+    // внешний трек. Он тоже стартует с активной части, а не с начала.
+    this.startDiscoFallback();
+
+    const meta = await this.pickDiscoTrack();
+    if (token !== this.discoToken || !this.discoActive) return { ok: false, reason: "cancelled" };
+    if (meta) {
+      try {
+        await this.startDiscoBuffer(meta, token);
+        return { ok: true, track: meta };
+      } catch (error) {
+        console.warn("[disco music] не удалось загрузить трек", meta.file, error);
+      }
+    }
+    if (token !== this.discoToken || !this.discoActive) return { ok: false, reason: "cancelled" };
+    return { ok: true, fallback: true, track: this.discoMeta };
+  }
+
+  async pickDiscoTrack() {
+    const list = await this.loadBonusTracks();
+    if (!list.length) return null;
+    const pool = list.filter((track) => track.file !== this.discoLastFile);
+    const chosen = (pool.length ? pool : list)[Math.floor(Math.random() * (pool.length || list.length))];
+    this.discoLastFile = chosen.file;
+    return chosen;
+  }
+
+  /**
+   * Смещение старта «с активного момента»: по умолчанию 30% длительности,
+   * либо startAt (сек) / startFraction (0..0.9) из tracks.json.
+   */
+  discoStartOffset(duration, meta = null) {
+    if (!(duration > 0)) return 0;
+    const startAt = Number(meta?.startAt);
+    if (Number.isFinite(startAt) && startAt >= 0) {
+      return Math.min(startAt, Math.max(0, duration - 2));
+    }
+    const startFraction = Number(meta?.startFraction);
+    const fraction = Number.isFinite(startFraction)
+      ? Math.min(0.9, Math.max(0, startFraction))
+      : DISCO_START_FRACTION;
+    return duration * fraction;
+  }
+
+  async startDiscoBuffer(meta, token) {
+    const buffer = await this.loadBonusBuffer(meta);
+    if (token !== this.discoToken || !this.discoActive) return;
+    this.discoBuffer = buffer;
+    this.discoMeta = meta;
+    this.discoFallback = false;
+    this.discoOffset = this.discoStartOffset(buffer.duration || 0, meta);
+    this.stopDiscoFallback();
+    if (this.discoPaused) return;
+    this.startDiscoSource(this.discoOffset);
+  }
+
+  startDiscoSource(offset = 0) {
+    this.stopDiscoSource();
+    if (!this.discoBuffer || !this.ctx) return;
+    const duration = this.discoBuffer.duration || 0;
+    if (!duration) return;
+    const startAt = Math.max(0, (Number(offset) || 0) % duration);
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.discoBuffer;
+    src.loop = true;
+    src.connect(this.discoBus);
+    src.onended = () => {
+      if (this.discoSource === src) this.discoSource = null;
+    };
+    src.start(0, startAt);
+    this.discoSource = src;
+    this.discoOffset = startAt;
+    this.discoSourceStartedAt = this.ctx.currentTime;
+  }
+
+  stopDiscoSource() {
+    if (!this.discoSource) return;
+    try {
+      this.discoSource.onended = null;
+      this.discoSource.stop();
+    } catch {
+      /* already stopped */
+    }
+    this.discoSource = null;
+  }
+
+  startDiscoFallback() {
+    if (!this.ctx || !this.discoBus) return;
+    this.stopDiscoSource();
+    this.stopDiscoFallback();
+    this.discoBuffer = null;
+    this.discoMeta = {
+      file: "",
+      title: "Disco Circuit (встроенная тема)",
+      artist: "Cyberpank Escaper",
+      license: "сгенерировано игрой",
+    };
+    const bus = this.ctx.createGain();
+    bus.gain.value = 1;
+    bus.connect(this.discoBus);
+    this.discoFallbackGain = bus;
+    this.discoFallback = true;
+    this.discoFallbackNext = this.ctx.currentTime + 0.06;
+    this.scheduleDiscoFallback();
+  }
+
+  scheduleDiscoFallback() {
+    if (!this.ctx || !this.discoFallback || !this.discoFallbackGain) return;
+    const bus = this.discoFallbackGain;
+    const stepDur = 60 / DISCO_TEMPO / 4;
+    const steps = 8 * 16;
+    const blockDur = steps * stepDur;
+    if (this.discoFallbackNext < this.ctx.currentTime - 0.1) {
+      this.discoFallbackNext = this.ctx.currentTime + 0.06;
+    }
+    let guard = 0;
+    while (this.discoFallbackNext < this.ctx.currentTime + 1.4 && guard < 2) {
+      const t0 = this.discoFallbackNext;
+      for (let i = 0; i < steps; i++) {
+        const t = t0 + i * stepDur;
+        const bar =
+          BONUS_BARS[(Math.floor(i / 16) + DISCO_FALLBACK_BAR) % BONUS_BARS.length];
+        const s = i % 16;
+        if (s === 0 || s === 8) this.kick(t, s === 0 ? 0.95 : 0.7, bus);
+        if (s === 4 || s === 12) this.snare(t, s === 12 ? 0.8 : 1, bus);
+        if (s % 2 === 0) this.hat(t, s % 4 === 0 ? 0.65 : 0.32, 0.03, false, bus);
+        if (s % 2 === 0) {
+          const offset = BASS_SEQ[s / 2] ?? 0;
+          this.bass(midi(bar.root + offset - 12), t, stepDur * 1.7, 0.12, bus);
+        }
+        const idx = ARP_SEQ[s] % 4;
+        const note = idx === 3 ? bar.root + 36 : bar.root + 24 + (bar.triad[idx] ?? 0);
+        this.arp(midi(note), t, stepDur * 0.9, 0.036, bus);
+        if (s === 0) {
+          this.pad(
+            bar.triad.map((n) => midi(bar.root + 12 + n)),
+            t,
+            stepDur * 15.5,
+            bus
+          );
+        }
+      }
+      this.discoFallbackNext += blockDur;
+      guard += 1;
+    }
+  }
+
+  stopDiscoFallback() {
+    this.discoFallback = false;
+    if (!this.discoFallbackGain) return;
+    try {
+      this.discoFallbackGain.disconnect();
+    } catch {
+      /* already disconnected */
+    }
+    this.discoFallbackGain = null;
+  }
+
+  pauseDisco() {
+    if (!this.discoActive || this.discoPaused) return;
+    this.discoPaused = true;
+    if (this.discoBuffer) this.discoOffset = this.currentDiscoOffset();
+    this.stopDiscoSource();
+    this.stopDiscoFallback();
+    this.applyVolumes();
+  }
+
+  resumeDisco() {
+    if (!this.discoActive || !this.discoPaused) return;
+    this.discoPaused = false;
+    this.applyVolumes();
+    if (this.discoBuffer) this.startDiscoSource(this.discoOffset);
+    else this.startDiscoFallback();
+  }
+
+  currentDiscoOffset() {
+    if (!this.discoBuffer || !this.discoSource) return this.discoOffset || 0;
+    const duration = this.discoBuffer.duration || 1;
+    const played = this.ctx.currentTime - this.discoSourceStartedAt + (this.discoOffset || 0);
+    return duration > 0 ? played % duration : 0;
+  }
+
+  stopDiscoMusic(immediate = false) {
+    this.discoToken += 1;
+    this.discoActive = false;
+    this.discoPaused = false;
+    this.discoFade = 0;
+    this.discoPulse = 0;
+    this.discoBeat = 0;
+    this.discoElapsed = 0;
+    this.stopDiscoSource();
+    this.stopDiscoFallback();
+    this.discoBuffer = null;
+    this.discoMeta = null;
+    this.discoFallback = false;
+    if (this.discoBus && this.ctx) {
+      const t = this.ctx.currentTime;
+      this.discoBus.gain.cancelScheduledValues(t);
+      this.discoBus.gain.setTargetAtTime(0.0001, t, immediate ? 0.03 : 0.12);
+    }
+    this.applyVolumes();
+  }
+
+  updateDisco(dt) {
+    if (!this.discoActive || this.discoPaused) return;
+    if (this.discoFallback) this.scheduleDiscoFallback();
+    this.discoElapsed += dt;
+    if (!this.discoAnalyser || !this.discoData) return;
+
+    this.discoAnalyser.getByteFrequencyData(this.discoData);
+    let sum = 0;
+    const bins = Math.min(12, this.discoData.length);
+    for (let i = 1; i < bins; i++) sum += this.discoData[i];
+    const energy = sum / Math.max(1, (bins - 1) * 255);
+    const avg = this.discoEnergyAvg * 0.9 + energy * 0.1;
+    const now = this.discoElapsed;
+    if (energy > avg * 1.28 + 0.045 && now - this.discoLastBeatAt > 0.2) {
+      this.discoBeat += 1;
+      this.discoLastBeatAt = now;
+      this.discoPulse = 1;
+    } else {
+      this.discoPulse = Math.max(0, this.discoPulse - dt * 3.4);
+    }
+    this.discoEnergyAvg = avg;
+    if (now - this.discoLastBeatAt > 1.15) {
+      const phase = (now * 2) % 1;
+      this.discoPulse = Math.pow(1 - phase, 2);
+    }
+  }
+
+  discoVisual() {
+    return {
+      active: this.discoActive && !this.discoPaused,
+      pulse: this.discoPulse,
+      beat: this.discoBeat,
+      elapsed: this.discoElapsed,
+      track: this.discoMeta,
+      fallback: this.discoFallback,
     };
   }
 

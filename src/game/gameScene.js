@@ -5,6 +5,7 @@ import { Rain } from "../graphics/rain.js";
 import { buildSky } from "../graphics/sky.js";
 import { PoliceChase } from "../graphics/police.js";
 import { NukeStrike } from "../graphics/nuke.js";
+import { DiscoBall } from "../graphics/discoBall.js";
 import { findSkin, applySkin } from "../graphics/skins.js";
 import { glowSprite, buildingTexture } from "../graphics/textures.js";
 import { clamp, damp, rand } from "../core/utils.js";
@@ -127,6 +128,7 @@ export class GameScene {
     this.police = new PoliceChase(this.scene);
     this.world.police = this.police;
     this.nuke = new NukeStrike(this.scene);
+    this.discoBall = new DiscoBall(this.scene);
     this.buildManhole();
     this.buildCeilingHatch();
     this.buildRoofDoor();
@@ -563,6 +565,8 @@ export class GameScene {
   reset() {
     this.world.reset();
     this.app.audio.stopBonusMusic(true);
+    this.app.audio.stopDiscoMusic(true);
+    this.discoBall.reset();
     this.bonusWasActive = false;
     this.world.clearBonusPickups();
     this.world.setBonusVisual(null);
@@ -894,6 +898,30 @@ export class GameScene {
     this.app.toast("АДМИН-ТРЯСКА · держись");
   }
 
+  /**
+   * Диско-шар: переключатель. Работает в любой локации, включая коллектор
+   * и крыши — там он сам подстраивает высоту и масштаб под потолок.
+   */
+  adminDiscoBall(force) {
+    const next =
+      force === undefined ? !this.discoBall.enabled : Boolean(force);
+    if (!next) {
+      this.stopAdminDisco(false);
+      return false;
+    }
+    this.discoBall.setEnabled(true, this.world.sewerMode);
+    this.app.audio.playDiscoMusic();
+    this.app.toast("АДМИН-ДИСКО-ШАР ВКЛЮЧЁН · музыка с активного момента");
+    return true;
+  }
+
+  stopAdminDisco(silent = false) {
+    const wasOn = this.discoBall.enabled || this.app.audio.discoActive;
+    this.discoBall.setEnabled(false);
+    this.app.audio.stopDiscoMusic(true);
+    if (wasOn && !silent) this.app.toast("АДМИН-ДИСКО-ШАР ВЫКЛЮЧЕН");
+  }
+
   adminReset() {
     this.adminSpeedScale = 1;
     this.boost = 0;
@@ -904,6 +932,7 @@ export class GameScene {
     this.shake = 0;
     this.world.magnetActive = false;
     this.world.doubleCoins = false;
+    this.stopAdminDisco(true);
     this.app.toast("АДМИН-ЭФФЕКТЫ СБРОШЕНЫ");
   }
 
@@ -963,6 +992,7 @@ export class GameScene {
   crash(type = null) {
     if (this.phase !== "running") return;
     this.cancelBonus();
+    this.stopAdminDisco(true);
     this.crashType = type;
     this.phase = "crashing";
     this.crashT = 0;
@@ -1211,6 +1241,11 @@ export class GameScene {
       this.bonusWasActive = true;
     }
     this.world.setBonusVisual(bonusVisual);
+
+    // Диско-шар живёт в сцене и продолжает работать во всех локациях:
+    // в коллекторе update() сам уменьшает его и опускает под потолок.
+    this.app.audio.updateDisco(dt);
+    this.discoBall.update(dt, this.world.sewerMode, this.app.audio.discoVisual());
 
     if (this.phase === "running") {
       this.elapsed += dt;

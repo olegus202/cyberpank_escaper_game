@@ -1729,6 +1729,12 @@ input[type="range"]::-moz-range-thumb {
 .admin-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .admin-actions .btn { min-height: 32px; padding: 7px 10px; font-size: 8px; }
 .admin-actions .btn:disabled { opacity: 0.35; }
+.admin-actions .btn.on {
+  border-color: rgba(255, 90, 223, 0.75);
+  color: #ffe0fb;
+  background: rgba(255, 90, 223, 0.16);
+  box-shadow: 0 0 14px rgba(255, 90, 223, 0.24);
+}
 .admin-score-row {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
   margin-top: 12px;
