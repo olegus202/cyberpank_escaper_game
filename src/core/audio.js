@@ -54,6 +54,16 @@ export class AudioEngine {
     this._stateHandler = null;
     this._pageHandler = null;
     this._lastTick = 0;
+    // Защита от «древнего» пропадания звука: следим за живучестью
+    // AudioContext и не даём планировщику потерять единственный таймер.
+    this._scheduleToken = 0;
+    this._scheduleErrors = 0;
+    this._lastAudioErrorAt = 0;
+    this._healthAt = 0;
+    this._lastCtxTime = 0;
+    this._lastCtxAdvanceAt = 0;
+    this._stallKicks = 0;
+    this._recovering = false;
 
     // --- бонусная музыка ---
     this.bonusBus = null;
@@ -105,12 +115,35 @@ export class AudioEngine {
   }
 
   ensure() {
-    if (this.ctx) return true;
+    let restore = null;
+    if (this.ctx) {
+      if (this.ctx.state !== "closed") return true;
+      // Контекст окончательно закрыт браузером/ОС: старые узлы уже не
+      // звучат. Пересобираем граф и возвращаем музыку и эффекты.
+      restore = {
+        started: this.started,
+        musicOn: this.musicOn,
+        bonus: this.bonusActive && !this.bonusPaused,
+        disco: this.discoActive && !this.discoPaused,
+      };
+      this.teardownGraph();
+    }
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return false;
 
-    const ctx = new AC();
+    let ctx;
+    try {
+      ctx = new AC();
+    } catch (error) {
+      console.warn("[audio] не удалось создать AudioContext", error);
+      return false;
+    }
     this.ctx = ctx;
+    this._scheduleErrors = 0;
+    this._lastAudioErrorAt = 0;
+    this._stallKicks = 0;
+    this._lastCtxTime = ctx.currentTime;
+    this._lastCtxAdvanceAt = performance.now();
 
     const master = ctx.createGain();
     master.gain.value = 0.9;
@@ -216,21 +249,225 @@ export class AudioEngine {
         this.startMusic(false);
       } else if (!this.timer || performance.now() - this._lastTick > 1000) {
         // The page may have been frozen with a timer id that will never fire.
-        if (this.timer) clearTimeout(this.timer);
-        this.timer = null;
-        this.nextTime = this.ctx.currentTime + 0.12;
-        this.schedule();
+        this.restartScheduler();
       }
     };
     window.addEventListener("pageshow", this._pageHandler);
     window.addEventListener("focus", this._pageHandler);
 
+    if (restore) this.restoreAfterRebuild(restore);
     return true;
+  }
+
+  teardownGraph() {
+    const oldCtx = this.ctx;
+    this.musicOn = false;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this._scheduleToken += 1;
+    this.bonusToken += 1;
+    this.discoToken += 1;
+
+    this.stopBonusSource();
+    this.stopBonusFallback();
+    this.stopDiscoSource();
+    this.stopDiscoFallback();
+
+    if (this._visHandler) {
+      document.removeEventListener("visibilitychange", this._visHandler);
+      this._visHandler = null;
+    }
+    if (this._pageHandler) {
+      window.removeEventListener("pageshow", this._pageHandler);
+      window.removeEventListener("focus", this._pageHandler);
+      this._pageHandler = null;
+    }
+    if (oldCtx && this._stateHandler) {
+      try {
+        if (typeof oldCtx.removeEventListener === "function") {
+          oldCtx.removeEventListener("statechange", this._stateHandler);
+        } else if (oldCtx.onstatechange === this._stateHandler) {
+          oldCtx.onstatechange = null;
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    this._stateHandler = null;
+    if (oldCtx && oldCtx.state !== "closed") {
+      try {
+        const closing = oldCtx.close();
+        if (closing && typeof closing.catch === "function") closing.catch(() => {});
+      } catch {
+        /* ignore */
+      }
+    }
+
+    this.ctx = null;
+    this.master = null;
+    this.musicBus = null;
+    this.sfxBus = null;
+    this.delaySend = null;
+    this.noiseBuffer = null;
+
+    this.bonusBus = null;
+    this.bonusAnalyser = null;
+    this.bonusData = null;
+    this.bonusActive = false;
+    this.bonusPaused = false;
+    this.bonusFade = 0;
+    this.bonusRemaining = 0;
+    this.bonusElapsed = 0;
+    this.bonusPulse = 0;
+    this.bonusBeat = 0;
+    this.bonusEnergyAvg = 0;
+    this.bonusSource = null;
+    this.bonusBuffer = null;
+    this.bonusMeta = null;
+    this.bonusOffset = 0;
+    this.bonusSourceStartedAt = 0;
+    this.bonusTrackCache = new Map();
+    this.bonusFallback = false;
+    this.bonusFallbackGain = null;
+    this.bonusLastBeatAt = -10;
+
+    this.discoBus = null;
+    this.discoAnalyser = null;
+    this.discoData = null;
+    this.discoActive = false;
+    this.discoPaused = false;
+    this.discoFade = 0;
+    this.discoPulse = 0;
+    this.discoBeat = 0;
+    this.discoLastBeatAt = -10;
+    this.discoEnergyAvg = 0;
+    this.discoElapsed = 0;
+    this.discoSource = null;
+    this.discoBuffer = null;
+    this.discoMeta = null;
+    this.discoOffset = 0;
+    this.discoSourceStartedAt = 0;
+    this.discoFallback = false;
+    this.discoFallbackGain = null;
+    this.discoFallbackNext = 0;
+  }
+
+  restoreAfterRebuild(restore) {
+    if (!restore) return;
+    this.started = Boolean(restore.started);
+    if (restore.musicOn) this.startMusic(false);
+    if (restore.bonus) {
+      const played = this.playBonusMusic();
+      if (played && typeof played.catch === "function") played.catch(() => {});
+    }
+    if (restore.disco) {
+      const played = this.playDiscoMusic();
+      if (played && typeof played.catch === "function") played.catch(() => {});
+    }
+  }
+
+  recoverAudio() {
+    if (this._recovering) return false;
+    this._recovering = true;
+    try {
+      const restore = {
+        started: this.started,
+        musicOn: this.musicOn,
+        bonus: this.bonusActive && !this.bonusPaused,
+        disco: this.discoActive && !this.discoPaused,
+      };
+      this.teardownGraph();
+      if (!this.ensure()) return false;
+      this.restoreAfterRebuild(restore);
+      return true;
+    } catch (error) {
+      console.warn("[audio] не удалось пересоздать аудиоконтекст", error);
+      return false;
+    } finally {
+      this._recovering = false;
+    }
   }
 
   resume() {
     if (!this.ensure()) return;
-    if (this.ctx.state !== "running") this.ctx.resume().catch(() => {});
+    if (this.ctx && this.ctx.state !== "running") this.ctx.resume().catch(() => {});
+    if (this.started && !this.musicOn) this.startMusic(false);
+  }
+
+  extraMusicAudible() {
+    return Boolean(
+      (this.bonusActive &&
+        !this.bonusPaused &&
+        (this.bonusSource || this.bonusFallbackGain)) ||
+        (this.discoActive &&
+          !this.discoPaused &&
+          (this.discoSource || this.discoFallbackGain))
+    );
+  }
+
+  healthCheck() {
+    if (!this.ctx) return;
+    const now = performance.now();
+    if (now - this._healthAt < 250) return;
+    this._healthAt = now;
+    const ctx = this.ctx;
+    if (ctx.state === "closed") {
+      this.recoverAudio();
+      return;
+    }
+    if (ctx.state !== "running") {
+      // Пока контекст спит, его часы стоят — не считаем это зависанием
+      // звукового тракта и заново даём ему время разогнаться после resume().
+      this._lastCtxAdvanceAt = now;
+      this._lastCtxTime = ctx.currentTime;
+      ctx.resume().catch(() => {});
+      return;
+    }
+
+    const time = ctx.currentTime;
+    if (!Number.isFinite(time)) {
+      this.recoverAudio();
+      return;
+    }
+    if (time > this._lastCtxTime + 0.001) {
+      this._lastCtxTime = time;
+      this._lastCtxAdvanceAt = now;
+      this._stallKicks = 0;
+    } else if (now - this._lastCtxAdvanceAt > 2500) {
+      this._lastCtxAdvanceAt = now;
+      this._stallKicks += 1;
+      if (this._stallKicks <= 1) {
+        // Контекст числится running, но часы стоят — пробуем разбудить
+        // звуковой тракт через suspend/resume.
+        try {
+          ctx
+            .suspend()
+            .then(() => {
+              if (this.ctx === ctx) ctx.resume().catch(() => {});
+            })
+            .catch(() => {});
+        } catch {
+          /* ignore */
+        }
+      } else {
+        this.recoverAudio();
+        return;
+      }
+    }
+
+    if (this.musicOn && (!this.timer || now - this._lastTick > 1200)) {
+      this.restartScheduler();
+    }
+    if (
+      this.discoActive &&
+      !this.discoPaused &&
+      !this.discoSource &&
+      !this.discoFallbackGain
+    ) {
+      this.startDiscoFallback();
+    }
   }
 
   applyVolumes() {
@@ -238,19 +475,36 @@ export class AudioEngine {
     const { music, sfx } = this.settings.data;
     const t = this.ctx.currentTime;
     const duck = this.ducked ? 0.25 : 1;
-    const proceduralDuck = this.bonusActive || this.discoActive ? 0.07 : 1;
+    // Приглушаем основной саундтрек, только когда дополнительная тема
+    // реально звучит. Иначе «зависший» флаг бонуса/шара мог оставить
+    // основную музыку почти беззвучной.
+    const proceduralDuck = this.extraMusicAudible() ? 0.07 : 1;
     const musicTarget = music * 0.62 * duck * proceduralDuck;
-    this.musicBus.gain.setTargetAtTime(musicTarget, t, 0.08);
-    this.sfxBus.gain.setTargetAtTime(sfx * 0.9, t, 0.05);
+    const target = (param, value, smoothing, floor = 0) => {
+      const safe = Number.isFinite(value) ? value : 0;
+      const level = Math.max(floor, safe);
+      try {
+        param.cancelScheduledValues(t);
+      } catch {
+        /* ignore */
+      }
+      param.setTargetAtTime(level, t, smoothing);
+    };
+    target(this.musicBus.gain, musicTarget, 0.08);
+    target(this.sfxBus.gain, sfx * 0.9, 0.05);
     if (this.bonusBus) {
       const bonusTarget =
-        this.bonusActive && !this.bonusPaused ? music * 0.92 * duck * this.bonusFade : 0.0001;
-      this.bonusBus.gain.setTargetAtTime(Math.max(0.0001, bonusTarget), t, 0.12);
+        this.bonusActive && !this.bonusPaused
+          ? music * 0.92 * duck * this.bonusFade
+          : 0.0001;
+      target(this.bonusBus.gain, bonusTarget, 0.12, 0.0001);
     }
     if (this.discoBus) {
       const discoTarget =
-        this.discoActive && !this.discoPaused ? music * 0.88 * duck * this.discoFade : 0.0001;
-      this.discoBus.gain.setTargetAtTime(Math.max(0.0001, discoTarget), t, 0.12);
+        this.discoActive && !this.discoPaused
+          ? music * 0.88 * duck * this.discoFade
+          : 0.0001;
+      target(this.discoBus.gain, discoTarget, 0.12, 0.0001);
     }
   }
 
@@ -278,6 +532,7 @@ export class AudioEngine {
   stopMusic(keepFlag = false) {
     this.musicOn = false;
     if (!keepFlag) this.started = false;
+    this._scheduleToken += 1;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -403,9 +658,15 @@ export class AudioEngine {
   startBonusSource(offset = 0) {
     this.stopBonusSource();
     this.stopBonusFallback();
-    if (!this.bonusBuffer || !this.ctx) return;
+    if (!this.bonusBuffer || !this.ctx) {
+      this.applyVolumes();
+      return;
+    }
     const duration = this.bonusBuffer.duration || 0;
-    if (!duration) return;
+    if (!duration) {
+      this.applyVolumes();
+      return;
+    }
     const startAt = duration > 0.05 ? Math.max(0, offset % duration) : 0;
     const src = this.ctx.createBufferSource();
     src.buffer = this.bonusBuffer;
@@ -414,22 +675,34 @@ export class AudioEngine {
     src.connect(this.bonusBus);
     src.onended = () => {
       if (this.bonusSource === src) this.bonusSource = null;
+      try {
+        src.disconnect();
+      } catch {
+        /* ignore */
+      }
     };
     src.start(0, startAt);
     this.bonusSource = src;
     this.bonusOffset = startAt;
     this.bonusSourceStartedAt = this.ctx.currentTime;
+    this.applyVolumes();
   }
 
   stopBonusSource() {
     if (!this.bonusSource) return;
+    const src = this.bonusSource;
+    this.bonusSource = null;
     try {
-      this.bonusSource.onended = null;
-      this.bonusSource.stop();
+      src.onended = null;
+      src.stop();
     } catch {
       /* already stopped */
     }
-    this.bonusSource = null;
+    try {
+      src.disconnect();
+    } catch {
+      /* ignore */
+    }
   }
 
   stopBonusFallback() {
@@ -491,6 +764,7 @@ export class AudioEngine {
         );
       }
     }
+    this.applyVolumes();
   }
 
   pauseBonus() {
@@ -676,22 +950,34 @@ export class AudioEngine {
     src.connect(this.discoBus);
     src.onended = () => {
       if (this.discoSource === src) this.discoSource = null;
+      try {
+        src.disconnect();
+      } catch {
+        /* ignore */
+      }
     };
     src.start(0, startAt);
     this.discoSource = src;
     this.discoOffset = startAt;
     this.discoSourceStartedAt = this.ctx.currentTime;
+    this.applyVolumes();
   }
 
   stopDiscoSource() {
     if (!this.discoSource) return;
+    const src = this.discoSource;
+    this.discoSource = null;
     try {
-      this.discoSource.onended = null;
-      this.discoSource.stop();
+      src.onended = null;
+      src.stop();
     } catch {
       /* already stopped */
     }
-    this.discoSource = null;
+    try {
+      src.disconnect();
+    } catch {
+      /* ignore */
+    }
   }
 
   startDiscoFallback() {
@@ -712,6 +998,7 @@ export class AudioEngine {
     this.discoFallback = true;
     this.discoFallbackNext = this.ctx.currentTime + 0.06;
     this.scheduleDiscoFallback();
+    this.applyVolumes();
   }
 
   scheduleDiscoFallback() {
@@ -849,26 +1136,84 @@ export class AudioEngine {
     };
   }
 
+  armScheduler() {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    const token = ++this._scheduleToken;
+    this.timer = setTimeout(() => {
+      if (token !== this._scheduleToken) return;
+      this.timer = null;
+      this.schedule();
+    }, 150);
+  }
+
+  restartScheduler() {
+    if (!this.ctx || !this.musicOn) return;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this._scheduleToken += 1;
+    const now = this.ctx.currentTime;
+    if (
+      !Number.isFinite(this.nextTime) ||
+      this.nextTime < now - 0.1 ||
+      this.nextTime > now + 2.5
+    ) {
+      this.nextTime = now + 0.06;
+    }
+    this.schedule();
+  }
+
   schedule() {
     if (!this.musicOn || !this.ctx) return;
+    const ctx = this.ctx;
+    if (ctx.state === "closed") {
+      this.recoverAudio();
+      return;
+    }
     this._lastTick = performance.now();
     // A suspended context freezes currentTime. Keep trying to wake it up so a
     // browser/OS audio interruption can never leave the soundtrack silent.
-    if (this.ctx.state !== "running") this.ctx.resume().catch(() => {});
+    if (ctx.state !== "running") ctx.resume().catch(() => {});
 
     const stepDur = 60 / this.tempo / 4;
     // A long lookahead keeps the track alive even if the main thread or a
     // background tab briefly stalls the scheduling timer.
     const lookahead = 1.2;
-    if (this.nextTime < this.ctx.currentTime - 1.5) {
-      this.nextTime = this.ctx.currentTime + 0.06;
+    let ok = false;
+    try {
+      if (!Number.isFinite(this.nextTime) || this.nextTime < ctx.currentTime - 1.5) {
+        this.nextTime = ctx.currentTime + 0.06;
+      }
+      let guard = 0;
+      while (this.nextTime < ctx.currentTime + lookahead && guard < 512) {
+        this.playStep(this.step, this.nextTime, stepDur);
+        this.nextTime += stepDur;
+        this.step = (this.step + 1) % 64;
+        guard += 1;
+      }
+      ok = true;
+    } catch (error) {
+      this._scheduleErrors += 1;
+      const now = performance.now();
+      if (now - this._lastAudioErrorAt > 1500) {
+        this._lastAudioErrorAt = now;
+        console.warn("[audio] сбой планировщика музыки", error);
+      }
+      if (ctx.state === "closed" || this._scheduleErrors >= 4) {
+        this._scheduleErrors = 0;
+        this.recoverAudio();
+        return;
+      }
     }
-    while (this.nextTime < this.ctx.currentTime + lookahead) {
-      this.playStep(this.step, this.nextTime, stepDur);
-      this.nextTime += stepDur;
-      this.step = (this.step + 1) % 64;
-    }
-    this.timer = setTimeout(() => this.schedule(), 150);
+    if (ok) this._scheduleErrors = 0;
+    if (!this.musicOn || !this.ctx) return;
+    // Всегда оставляем ровно один таймер: старый не сможет «проснуться»
+    // после перезапуска и наплодить параллельные цепочки планировщика.
+    this.armScheduler();
   }
 
   /**
@@ -876,16 +1221,11 @@ export class AudioEngine {
    * the animation frame keeps the music scheduler topped up.
    */
   keepAlive() {
+    this.healthCheck();
     if (!this.ctx || !this.musicOn) return;
     if (this.ctx.state !== "running") this.ctx.resume().catch(() => {});
     if (!this.timer || performance.now() - this._lastTick > 700) {
-      if (this.timer) clearTimeout(this.timer);
-      this.timer = null;
-      this.nextTime = Math.max(this.nextTime, this.ctx.currentTime + 0.06);
-      if (this.nextTime > this.ctx.currentTime + 2.0) {
-        this.nextTime = this.ctx.currentTime + 0.06;
-      }
-      this.schedule();
+      this.restartScheduler();
     }
   }
 
@@ -926,6 +1266,44 @@ export class AudioEngine {
     }
   }
 
+  /**
+   * Отключает одноразовые узлы после окончания источника, чтобы длинный
+   * забег не копил тысячи узлов в аудиографе (иначе звук начинает
+   * захлёбываться и пропадает).
+   */
+  releaseAfterAll(sources, ...nodes) {
+    const list = (sources || []).filter(Boolean);
+    if (!list.length) return;
+    let remaining = list.length;
+    const cleanup = () => {
+      remaining -= 1;
+      if (remaining > 0) return;
+      for (const node of nodes) {
+        if (!node) continue;
+        try {
+          node.disconnect();
+        } catch {
+          /* уже отключён */
+        }
+      }
+    };
+    for (const source of list) {
+      try {
+        if (typeof source.addEventListener === "function") {
+          source.addEventListener("ended", cleanup, { once: true });
+        } else {
+          source.onended = cleanup;
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  releaseOnEnd(source, ...nodes) {
+    this.releaseAfterAll([source], ...nodes);
+  }
+
   kick(time, gain = 1, bus = this.musicBus) {
     const ctx = this.ctx;
     const osc = ctx.createOscillator();
@@ -940,6 +1318,7 @@ export class AudioEngine {
     g.connect(bus);
     osc.start(time);
     osc.stop(time + 0.4);
+    this.releaseOnEnd(osc, osc, g);
 
     // click transient
     this.noiseHit(time, 0.04, 0.1 * gain, "lowpass", 1200, 0.7, bus);
@@ -960,6 +1339,7 @@ export class AudioEngine {
     g.connect(bus);
     osc.start(time);
     osc.stop(time + 0.16);
+    this.releaseOnEnd(osc, osc, g);
   }
 
   hat(time, gain = 1, decay = 0.035, open = false, bus = this.musicBus) {
@@ -987,6 +1367,7 @@ export class AudioEngine {
     g.connect(bus);
     src.start(time);
     src.stop(time + dur + 0.02);
+    this.releaseOnEnd(src, src, filter, g);
   }
 
   bass(freq, time, dur, gain, bus = this.musicBus) {
@@ -1018,6 +1399,7 @@ export class AudioEngine {
     osc2.start(time);
     osc.stop(time + dur + 0.02);
     osc2.stop(time + dur + 0.02);
+    this.releaseAfterAll([osc, osc2], osc, osc2, filter, g);
   }
 
   arp(freq, time, dur, gain, bus = this.musicBus) {
@@ -1040,6 +1422,7 @@ export class AudioEngine {
     if (bus === this.musicBus && this.delaySend) g.connect(this.delaySend);
     osc.start(time);
     osc.stop(time + dur + 0.02);
+    this.releaseOnEnd(osc, osc, filter, g);
   }
 
   pad(freqs, time, dur, bus = this.musicBus) {
@@ -1055,6 +1438,7 @@ export class AudioEngine {
     g.gain.linearRampToValueAtTime(0.0001, time + dur);
     filter.connect(g);
     g.connect(bus);
+    const oscillators = [];
     freqs.forEach((f, i) => {
       const osc = ctx.createOscillator();
       osc.type = "sawtooth";
@@ -1063,7 +1447,9 @@ export class AudioEngine {
       osc.connect(filter);
       osc.start(time);
       osc.stop(time + dur + 0.05);
+      oscillators.push(osc);
     });
+    this.releaseAfterAll(oscillators, ...oscillators, filter, g);
   }
 
   /* ------------------------------------------------------------------ */
@@ -1100,6 +1486,7 @@ export class AudioEngine {
         g.connect(this.sfxBus);
         osc.start(t);
         osc.stop(t + 0.22);
+        this.releaseOnEnd(osc, osc, g);
         break;
       }
       case "slide":
@@ -1130,6 +1517,7 @@ export class AudioEngine {
         g.connect(this.sfxBus);
         osc.start(t);
         osc.stop(t + 0.65);
+        this.releaseOnEnd(osc, osc, filter, g);
         this.sweepNoise(t, 0.3, 0.28, 2400, 200, "lowpass");
         break;
       }
@@ -1163,6 +1551,7 @@ export class AudioEngine {
         g.connect(this.sfxBus);
         osc.start(t);
         osc.stop(t + 0.5);
+        this.releaseOnEnd(osc, osc, filter, g);
         [660, 880, 1320].forEach((f, i) => this.blip(t + 0.08 + i * 0.07, f, 0.16, 0.09, "triangle"));
         break;
       }
@@ -1180,6 +1569,7 @@ export class AudioEngine {
         g.connect(this.sfxBus);
         osc.start(t);
         osc.stop(t + 0.32);
+        this.releaseOnEnd(osc, osc, g);
         break;
       }
       case "shield":
@@ -1201,6 +1591,7 @@ export class AudioEngine {
         g.connect(this.sfxBus);
         osc.start(t);
         osc.stop(t + 0.42);
+        this.releaseOnEnd(osc, osc, g);
         [1046, 1318, 1568].forEach((f, i) => this.blip(t + 0.12 + i * 0.05, f, 0.14, 0.07, "triangle"));
         break;
       }
@@ -1238,6 +1629,7 @@ export class AudioEngine {
         g.connect(this.sfxBus);
         osc.start(t);
         osc.stop(t + 1.8);
+        this.releaseOnEnd(osc, osc, g);
         break;
       }
       case "laser": {
@@ -1254,6 +1646,7 @@ export class AudioEngine {
         g.connect(this.sfxBus);
         osc.start(t);
         osc.stop(t + 0.19);
+        this.releaseOnEnd(osc, osc, g);
         break;
       }
       case "roboLaser": {
@@ -1270,6 +1663,7 @@ export class AudioEngine {
         g.connect(this.sfxBus);
         osc.start(t);
         osc.stop(t + 0.26);
+        this.releaseOnEnd(osc, osc, g);
         this.sweepNoise(t, 0.12, 0.045, 1800, 500, "bandpass");
         break;
       }
@@ -1288,6 +1682,7 @@ export class AudioEngine {
         g.connect(this.sfxBus);
         osc.start(t);
         osc.stop(t + 0.32);
+        this.releaseOnEnd(osc, osc, g);
         break;
       }
       case "whistle": {
@@ -1304,6 +1699,7 @@ export class AudioEngine {
         g.connect(this.sfxBus);
         osc.start(t);
         osc.stop(t + 2.15);
+        this.releaseOnEnd(osc, osc, g);
         break;
       }
       case "nuke": {
@@ -1322,6 +1718,7 @@ export class AudioEngine {
         g.connect(this.sfxBus);
         osc.start(t);
         osc.stop(t + 1.95);
+        this.releaseOnEnd(osc, osc, g);
         break;
       }
       default:
@@ -1343,6 +1740,7 @@ export class AudioEngine {
     g.connect(this.sfxBus);
     osc.start(time);
     osc.stop(time + dur + 0.02);
+    this.releaseOnEnd(osc, osc, g);
   }
 
   sweepNoise(time, dur, gain, f0, f1, type = "bandpass") {
@@ -1363,5 +1761,6 @@ export class AudioEngine {
     g.connect(this.sfxBus);
     src.start(time);
     src.stop(time + dur + 0.02);
+    this.releaseOnEnd(src, src, filter, g);
   }
 }
