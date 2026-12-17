@@ -3,9 +3,10 @@ import { glowSprite } from "./textures.js";
 import { clamp, damp } from "../core/utils.js";
 
 /**
- * Админский диско-шар: висит над трассой, вращается, пускает цветные лучи
- * и мигает в такт музыке. Работает в любой локации забега: на улице, в
- * канализации (уменьшается под потолок) и на крышах.
+ * Диско-шар бонуса «Неон-бит» (а также его админ-версии): висит над трассой
+ * на длинной нитке, вращается, пускает цветные лучи и мигает в такт музыке.
+ * Работает в любой локации забега: на улице, в канализации (уменьшается под
+ * потолок) и на крышах.
  */
 
 const STREET_Y = 5.25;
@@ -13,6 +14,7 @@ const SEWER_Y = 3.45;
 const SEWER_SCALE = 0.65;
 const POSITION_Z = -10.5;
 const BALL_RADIUS = 0.95;
+const ROD_LENGTH = 16.0;
 const BEAM_COUNT = 6;
 const BEAM_HUES = [0.92, 0.52, 0.13, 0.76, 0.38, 0.03];
 const TILE_COLORS = [0xffffff, 0xff8adf, 0x7df9ff, 0xffe08a, 0xb69cff, 0x8dffd8];
@@ -41,8 +43,11 @@ export class DiscoBall {
       emissive: 0x0a1020,
       emissiveIntensity: 0.55,
     });
-    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 8.0, 8), metal);
-    rod.position.y = BALL_RADIUS + 4.0;
+    const rod = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.035, 0.035, ROD_LENGTH, 8),
+      metal
+    );
+    rod.position.y = BALL_RADIUS + ROD_LENGTH / 2;
     this.root.add(rod);
 
     const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.25, 0.2, 12), metal);

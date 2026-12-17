@@ -87,6 +87,7 @@ export class GameScene {
     this.transitionIndex = 0;
     this.wrapT = 0;
     this.bonusWasActive = false;
+    this.adminNeonBeat = false;
 
     this.buildLights();
     buildSky(this.scene, { moon: true, stars: 900 });
@@ -568,6 +569,7 @@ export class GameScene {
     this.app.audio.stopDiscoMusic(true);
     this.discoBall.reset();
     this.bonusWasActive = false;
+    this.adminNeonBeat = false;
     this.world.clearBonusPickups();
     this.world.setBonusVisual(null);
     this.phase = "running";
@@ -845,15 +847,24 @@ export class GameScene {
 
   activateBonus() {
     if (!this.bonusWindowOpen()) return;
+    this.adminNeonBeat = false;
     this.bonusWasActive = true;
     this.app.audio.playBonusMusic();
     this.app.onBonusStarted();
   }
 
-  cancelBonus() {
-    if (!this.app.audio.bonusActive) return;
-    this.app.audio.stopBonusMusic();
+  /**
+   * Останавливает «Неон-бит». Обычный бонус сбрасывается при порталах и
+   * смене локации (force=true), а админ-версия переживает переходы и
+   * работает в коллекторе/на крышах до конца своих 15 секунд.
+   */
+  cancelBonus(force = true) {
+    if (!force && this.adminNeonBeat) return;
+    const wasActive = this.app.audio.bonusActive;
+    this.adminNeonBeat = false;
     this.bonusWasActive = false;
+    if (wasActive) this.app.audio.stopBonusMusic();
+    this.discoBall.setEnabled(false);
   }
 
   /* ---------------------------------------------------------------- */
@@ -899,27 +910,42 @@ export class GameScene {
   }
 
   /**
-   * Диско-шар: переключатель. Работает в любой локации, включая коллектор
-   * и крыши — там он сам подстраивает высоту и масштаб под потолок.
+   * Админский «Неон-бит» вместо отдельного диско-шара: переключатель на
+   * паузе. Запускает 15-секундный бонус с музыкой и диско-шаром в любой
+   * локации; на паузе музыка ждёт возобновления и стартует с активного
+   * момента внешнего трека (или сразу встроенной темой).
    */
-  adminDiscoBall(force) {
-    const next =
-      force === undefined ? !this.discoBall.enabled : Boolean(force);
+  adminNeonBeat(force) {
+    const active = Boolean(this.app.audio.bonusActive);
+    const next = force === undefined ? !active : Boolean(force);
     if (!next) {
-      this.stopAdminDisco(false);
+      this.cancelBonus();
+      this.app.toast("АДМИН-НЕОН-БИТ ВЫКЛЮЧЕН");
+      return false;
+    }
+    this.adminNeonBeat = true;
+    this.bonusWasActive = true;
+    this.app.audio.playBonusMusic({ paused: true });
+    if (!this.app.audio.bonusActive) {
+      this.adminNeonBeat = false;
+      this.bonusWasActive = false;
+      this.discoBall.setEnabled(false);
       return false;
     }
     this.discoBall.setEnabled(true, this.world.sewerMode);
-    this.app.audio.playDiscoMusic();
-    this.app.toast("АДМИН-ДИСКО-ШАР ВКЛЮЧЁН · музыка с активного момента");
+    this.app.toast("АДМИН-НЕОН-БИТ ВКЛЮЧЁН · 15 секунд");
     return true;
   }
 
-  stopAdminDisco(silent = false) {
-    const wasOn = this.discoBall.enabled || this.app.audio.discoActive;
-    this.discoBall.setEnabled(false);
-    this.app.audio.stopDiscoMusic(true);
-    if (wasOn && !silent) this.app.toast("АДМИН-ДИСКО-ШАР ВЫКЛЮЧЕН");
+  stopAdminNeon(silent = false) {
+    const wasOn =
+      this.adminNeonBeat || this.discoBall.enabled || this.app.audio.bonusActive;
+    if (this.adminNeonBeat) {
+      this.cancelBonus();
+    } else if (!this.app.audio.bonusActive) {
+      this.discoBall.setEnabled(false);
+    }
+    if (wasOn && !silent) this.app.toast("АДМИН-НЕОН-БИТ ВЫКЛЮЧЕН");
   }
 
   adminReset() {
@@ -932,7 +958,7 @@ export class GameScene {
     this.shake = 0;
     this.world.magnetActive = false;
     this.world.doubleCoins = false;
-    this.stopAdminDisco(true);
+    this.cancelBonus();
     this.app.toast("АДМИН-ЭФФЕКТЫ СБРОШЕНЫ");
   }
 
@@ -992,7 +1018,6 @@ export class GameScene {
   crash(type = null) {
     if (this.phase !== "running") return;
     this.cancelBonus();
-    this.stopAdminDisco(true);
     this.crashType = type;
     this.phase = "crashing";
     this.crashT = 0;
@@ -1022,9 +1047,10 @@ export class GameScene {
    */
   spawnLocationPortal() {
     if (this.portal || this.locationActive || this.phase !== "running") return;
-    // портал не должен пересечься с бонусным эффектом: гасим музыку/визуал
-    // и убираем неоновые пикапы, которые ещё едут к игроку
-    this.cancelBonus();
+    // портал не должен пересечься с обычным бонусным эффектом: гасим
+    // музыку/визуал и убираем неоновые пикапы, которые ещё едут к игроку.
+    // Админский «Неон-бит» переживает переход и продолжает тикать.
+    this.cancelBonus(false);
     this.world.clearBonusPickups();
     const kind = Math.random() < (this.roofChance ?? 0.5) ? "roof" : "sewer";
     this.transitionIndex += 1;
@@ -1049,7 +1075,7 @@ export class GameScene {
   /* ---------------------------------------------------------------- */
   startSewerEntry() {
     if (this.locationKind || this.phase !== "running") return;
-    this.cancelBonus();
+    this.cancelBonus(false);
     this.world.clearBonusPickups();
     this.locationKind = "sewer";
     this.locationActive = false;
@@ -1090,7 +1116,7 @@ export class GameScene {
   /* ---------------------------------------------------------------- */
   startSewerExit() {
     if (this.phase !== "running") return;
-    this.cancelBonus();
+    this.cancelBonus(false);
     this.world.clearBonusPickups();
     this.sewerT = 0;
     this.phase = "sewerOut";
@@ -1110,7 +1136,7 @@ export class GameScene {
   /* ---------------------------------------------------------------- */
   startRoofEntry() {
     if (this.locationKind || this.phase !== "running") return;
-    this.cancelBonus();
+    this.cancelBonus(false);
     this.world.clearBonusPickups();
     this.locationKind = "roof";
     this.locationActive = false;
@@ -1138,7 +1164,7 @@ export class GameScene {
   /* ---------------------------------------------------------------- */
   startRoofExit() {
     if (this.phase !== "running") return;
-    this.cancelBonus();
+    this.cancelBonus(false);
     this.world.clearBonusPickups();
     this.locationT = 0;
     this.phase = "roofDown";
@@ -1236,16 +1262,24 @@ export class GameScene {
     const bonusVisual = this.app.audio.bonusVisual();
     if (this.bonusWasActive && !bonusVisual.active) {
       this.bonusWasActive = false;
+      this.adminNeonBeat = false;
       this.app.onBonusEnded();
     } else if (bonusVisual.active) {
       this.bonusWasActive = true;
     }
     this.world.setBonusVisual(bonusVisual);
 
-    // Диско-шар живёт в сцене и продолжает работать во всех локациях:
-    // в коллекторе update() сам уменьшает его и опускает под потолок.
-    this.app.audio.updateDisco(dt);
-    this.discoBall.update(dt, this.world.sewerMode, this.app.audio.discoVisual());
+    // Диско-шар — часть «Неон-бита» (обычного и админского): появляется на
+    // время бонуса и сам подстраивается под коллектор/крыши. Если бонус
+    // поставили на паузу, update() не вызывается и шар просто замирает.
+    if (bonusVisual.active) {
+      if (!this.discoBall.enabled) {
+        this.discoBall.setEnabled(true, this.world.sewerMode);
+      }
+      this.discoBall.update(dt, this.world.sewerMode, bonusVisual);
+    } else if (this.discoBall.enabled) {
+      this.discoBall.setEnabled(false);
+    }
 
     if (this.phase === "running") {
       this.elapsed += dt;

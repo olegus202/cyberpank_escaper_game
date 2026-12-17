@@ -427,7 +427,7 @@ export class App {
       adminModeNote: document.getElementById("admin-mode-note"),
       adminPauseNote: document.getElementById("admin-pause-note"),
       adminPauseSection: document.getElementById("admin-pause-section"),
-      adminDiscoBtn: document.getElementById("admin-disco-btn"),
+      adminNeonBtn: document.getElementById("admin-neon-btn"),
       adminDevSection: document.getElementById("admin-dev-section"),
       adminSpeed: document.getElementById("admin-speed"),
       adminSpeedOut: document.getElementById("admin-speed-out"),
@@ -726,8 +726,8 @@ export class App {
       case "admin-double":
         this.useAdminPower("double");
         break;
-      case "admin-disco":
-        this.useAdminPower("disco");
+      case "admin-neon":
+        this.useAdminPower("neon");
         break;
       case "admin-shake":
         this.useAdminPower("shake");
@@ -1158,7 +1158,6 @@ export class App {
     this.showScreens(["hud", "pause"]);
     this.audio.setDucked(true);
     this.audio.pauseBonus();
-    this.audio.pauseDisco();
     this.audio.sfx("click");
     // если статус сняли в облаке, панель должна погаснуть при паузе
     this.refreshAccountRole();
@@ -1171,7 +1170,6 @@ export class App {
     this.showScreens(["hud"]);
     this.audio.setDucked(false);
     this.audio.resumeBonus();
-    this.audio.resumeDisco();
     this.audio.sfx("click");
   }
 
@@ -1187,8 +1185,14 @@ export class App {
     this.dom.choiceScore.textContent = formatNumber(CHOICE_SCORE);
     this.showScreens(["hud", "choice"]);
     this.audio.setDucked(true);
-    this.audio.stopBonusMusic();
-    this.audio.pauseDisco();
+    if (this.game?.adminNeonBeat) {
+      // Админский «Неон-бит» не теряем на развилке: ждём выбора и
+      // продолжаем с оставшимися секундами при возврате в игру.
+      this.audio.pauseBonus();
+    } else {
+      this.audio.stopBonusMusic();
+      this.game?.stopAdminNeon(true);
+    }
     if (this.dom.hudBonus) this.dom.hudBonus.hidden = true;
     this.audio.sfx("alarm");
   }
@@ -1198,7 +1202,7 @@ export class App {
     this.state = "playing";
     this.showScreens(["hud"]);
     this.audio.setDucked(false);
-    this.audio.resumeDisco();
+    this.audio.resumeBonus();
     this.audio.sfx("click");
     this.toast("Протокол отменён · на 5000 выедет полиция");
   }
@@ -1209,8 +1213,7 @@ export class App {
     this.showScreens(["hud"]);
     this.audio.setDucked(true);
     this.audio.stopBonusMusic();
-    this.audio.stopDiscoMusic();
-    this.game.stopAdminDisco(true);
+    this.game.stopAdminNeon(true);
     this.game.startNuke();
   }
 
@@ -1269,8 +1272,7 @@ export class App {
       this.active = this.menu;
       this.state = "menu";
       this.audio.stopBonusMusic();
-      this.audio.stopDiscoMusic();
-      this.game.stopAdminDisco(true);
+      this.game.stopAdminNeon(true);
       this.showScreens(["menu"]);
       this.dom.hudPolice.hidden = true;
       this.updateBestUI();
@@ -1285,8 +1287,7 @@ export class App {
   handleGameOver(stats, type = "crash") {
     if (this.state !== "playing" && this.state !== "ending") return;
     this.audio.stopBonusMusic();
-    this.audio.stopDiscoMusic();
-    this.game.stopAdminDisco(true);
+    this.game?.stopAdminNeon(true);
     const scoring = !this.runNonScoring;
     const isRecord = scoring ? this.settings.submitScore(stats.score) : false;
     this.state = "gameover";
@@ -3212,7 +3213,7 @@ export class App {
     this.adminPanelOn = false;
     this.adminSkinId = "";
     this.runNonScoring = false;
-    this.game?.stopAdminDisco(true);
+    this.game?.stopAdminNeon(true);
     this.applications = [];
     if (this.requestsOpen) this.closeRequestsModal();
     this.applySkins();
@@ -3231,7 +3232,7 @@ export class App {
     this.accountRowGrantedBy = info?.grantedBy || "";
     this.adminPanelOn = false;
     this.adminSkinId = "";
-    this.game?.stopAdminDisco(true);
+    this.game?.stopAdminNeon(true);
     this.applySkins();
     this.refreshDevTools();
     if (this.adminPanelOpen) {
@@ -3259,7 +3260,7 @@ export class App {
     this.accountRowGrantedBy = res.row?.grantedBy || "";
     this.adminPanelOn = false;
     this.adminSkinId = "";
-    this.game?.stopAdminDisco(true);
+    this.game?.stopAdminNeon(true);
     this.applySkins();
     this.refreshDevTools();
     if (this.adminPanelOpen) {
@@ -3752,7 +3753,7 @@ export class App {
         : this.accountRowRole || ROLE_NONE;
     this.adminPanelOn = false;
     this.adminSkinId = "";
-    this.game?.stopAdminDisco(true);
+    this.game?.stopAdminNeon(true);
     this.applySkins();
     this.refreshDevTools();
     if (this.isOlegus202()) this.refreshApplications();
@@ -3913,7 +3914,7 @@ export class App {
       }
     } else {
       this.adminSkinId = "";
-      this.game?.stopAdminDisco(true);
+      this.game?.stopAdminNeon(true);
       this.applySkins();
       this.toast("Админ-панель выключена · обычные забеги");
       if (this.state === "shop") this.renderShop();
@@ -3986,11 +3987,13 @@ export class App {
       .forEach((button) => {
         button.disabled = !active || !paused;
       });
-    if (this.dom.adminDiscoBtn) {
-      const on = Boolean(this.game?.discoBall?.enabled);
-      this.dom.adminDiscoBtn.classList.toggle("on", on);
-      this.dom.adminDiscoBtn.setAttribute("aria-pressed", on ? "true" : "false");
-      this.dom.adminDiscoBtn.textContent = on ? "🪩 Диско-шар: ВКЛ" : "🪩 Диско-шар";
+    if (this.dom.adminNeonBtn) {
+      const on = Boolean(this.game?.adminNeonBeat || this.audio.bonusActive);
+      this.dom.adminNeonBtn.classList.toggle("on", on);
+      this.dom.adminNeonBtn.setAttribute("aria-pressed", on ? "true" : "false");
+      this.dom.adminNeonBtn.textContent = on
+        ? "✨ Неон-бит: ВКЛ"
+        : "✨ Неон-бит";
     }
     if (this.dom.adminSpeed) {
       this.dom.adminSpeed.disabled = !active || !paused;
@@ -4040,8 +4043,8 @@ export class App {
       case "double":
         this.game.adminDouble(30);
         break;
-      case "disco":
-        this.game.adminDiscoBall();
+      case "neon":
+        this.game.adminNeonBeat();
         break;
       case "shake":
         this.game.adminShake(1.8);

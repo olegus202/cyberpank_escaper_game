@@ -26,11 +26,11 @@ const BONUS_DURATION = 15;
 const BONUS_TEMPO = 128;
 const BONUS_MANIFEST = "music/bonus/tracks.json";
 
-// Музыка админского диско-шара: тот же плейлист CC0, но бесконечный луп.
-// Стартуем не с нуля, а с активной части трека (по умолчанию 30% длины),
+// Плейлист бонуса «Неон-бит» (его же использует диско-шар в админ-режиме):
+// стартуем не с нуля, а с активной части трека (по умолчанию 30% длины),
 // чтобы сразу играл бит, а не вступление. В tracks.json можно задать
 // startAt (секунды) или startFraction (0..0.9) для конкретного трека.
-const DISCO_START_FRACTION = 0.3;
+const PLAYLIST_START_FRACTION = 0.3;
 const DISCO_TEMPO = 124;
 const DISCO_FALLBACK_BAR = 2;
 
@@ -468,6 +468,16 @@ export class AudioEngine {
     ) {
       this.startDiscoFallback();
     }
+    if (
+      this.bonusActive &&
+      !this.bonusPaused &&
+      !this.bonusSource &&
+      !this.bonusFallbackGain
+    ) {
+      // Если внешний трек не загрузился/оборвался, бонус не должен
+      // оставаться в тишине: перезапускаем встроенную тему.
+      this.startBonusFallback();
+    }
   }
 
   applyVolumes() {
@@ -548,15 +558,16 @@ export class AudioEngine {
    * Если файлов ещё нет (или они битые), включается синтезированная
    * запасная тема — фича работает сразу, без ожидания ассетов.
    */
-  async playBonusMusic() {
+  async playBonusMusic(options = null) {
     if (!this.ensure()) return { ok: false, reason: "audio" };
     if (this.ctx.state !== "running") this.ctx.resume().catch(() => {});
     if (this.bonusActive) this.stopBonusMusic(true);
 
+    const startPaused = Boolean(options && options.paused);
     this.bonusToken += 1;
     const token = this.bonusToken;
     this.bonusActive = true;
-    this.bonusPaused = false;
+    this.bonusPaused = startPaused;
     this.bonusFade = 1;
     this.bonusRemaining = BONUS_DURATION;
     this.bonusElapsed = 0;
@@ -573,7 +584,9 @@ export class AudioEngine {
     // Сразу запускаем встроенную тему, чтобы бонус не начинался с тишины,
     // пока грузится внешний трек. Если файл успеет декодироваться — он
     // заменит запасную тему; если нет, бонус всё равно звучит.
-    this.startBonusFallback();
+    // При запуске из паузы (админ-кнопка) тему не планируем заранее:
+    // resumeBonus() запустит её или уже загруженный внешний трек.
+    if (!startPaused) this.startBonusFallback();
 
     const meta = await this.pickBonusTrack();
     if (token !== this.bonusToken || !this.bonusActive) return { ok: false, reason: "cancelled" };
@@ -647,12 +660,15 @@ export class AudioEngine {
 
   async startBonusBuffer(meta, token) {
     const buffer = await this.loadBonusBuffer(meta);
-    if (token !== this.bonusToken || !this.bonusActive || this.bonusPaused) return;
+    if (token !== this.bonusToken || !this.bonusActive) return;
     this.bonusBuffer = buffer;
     this.bonusMeta = meta;
     this.bonusFallback = false;
-    this.bonusOffset = 0;
-    this.startBonusSource(0);
+    this.bonusOffset = this.playlistStartOffset(buffer.duration || 0, meta);
+    // Трек мог догрузиться, пока игра на паузе: запоминаем его и запустим
+    // с активного момента в resumeBonus(), не теряя внешнюю музыку.
+    if (this.bonusPaused) return;
+    this.startBonusSource(this.bonusOffset);
   }
 
   startBonusSource(offset = 0) {
@@ -670,8 +686,9 @@ export class AudioEngine {
     const startAt = duration > 0.05 ? Math.max(0, offset % duration) : 0;
     const src = this.ctx.createBufferSource();
     src.buffer = this.bonusBuffer;
-    // Короткий файл (например, 8-секундный луп) не должен обрывать бонус.
-    src.loop = duration < BONUS_DURATION + 0.6;
+    // Бонус длится 15 секунд, а стартует с активной части трека: короткий
+    // остаток или короткий файл обязан залупиться, чтобы не было тишины.
+    src.loop = duration - startAt < BONUS_DURATION + 0.6;
     src.connect(this.bonusBus);
     src.onended = () => {
       if (this.bonusSource === src) this.bonusSource = null;
@@ -738,31 +755,37 @@ export class AudioEngine {
     bus.connect(this.bonusBus);
     this.bonusFallbackGain = bus;
 
-    const t0 = this.ctx.currentTime + 0.06;
     const stepDur = 60 / BONUS_TEMPO / 4;
     const steps = 8 * 16;
-    for (let i = 0; i < steps; i++) {
-      const t = t0 + i * stepDur;
-      const bar = BONUS_BARS[Math.floor(i / 16) % BONUS_BARS.length];
-      const s = i % 16;
-      if (s === 0 || s === 8) this.kick(t, s === 0 ? 0.95 : 0.7, bus);
-      if (s === 4 || s === 12) this.snare(t, s === 12 ? 0.8 : 1, bus);
-      if (s % 2 === 0) this.hat(t, s % 4 === 0 ? 0.65 : 0.32, 0.03, false, bus);
-      if (s % 2 === 0) {
-        const offset = BASS_SEQ[s / 2] ?? 0;
-        this.bass(midi(bar.root + offset - 12), t, stepDur * 1.8, 0.12, bus);
+    try {
+      const t0 = this.ctx.currentTime + 0.06;
+      for (let i = 0; i < steps; i++) {
+        const t = t0 + i * stepDur;
+        const bar = BONUS_BARS[Math.floor(i / 16) % BONUS_BARS.length];
+        const s = i % 16;
+        if (s === 0 || s === 8) this.kick(t, s === 0 ? 0.95 : 0.7, bus);
+        if (s === 4 || s === 12) this.snare(t, s === 12 ? 0.8 : 1, bus);
+        if (s % 2 === 0) this.hat(t, s % 4 === 0 ? 0.65 : 0.32, 0.03, false, bus);
+        if (s % 2 === 0) {
+          const offset = BASS_SEQ[s / 2] ?? 0;
+          this.bass(midi(bar.root + offset - 12), t, stepDur * 1.8, 0.12, bus);
+        }
+        const idx = ARP_SEQ[s] % 4;
+        const note = idx === 3 ? bar.root + 36 : bar.root + 24 + (bar.triad[idx] ?? 0);
+        this.arp(midi(note), t, stepDur * 0.9, 0.036, bus);
+        if (s === 0) {
+          this.pad(
+            bar.triad.map((n) => midi(bar.root + 12 + n)),
+            t,
+            stepDur * 15.5,
+            bus
+          );
+        }
       }
-      const idx = ARP_SEQ[s] % 4;
-      const note = idx === 3 ? bar.root + 36 : bar.root + 24 + (bar.triad[idx] ?? 0);
-      this.arp(midi(note), t, stepDur * 0.9, 0.036, bus);
-      if (s === 0) {
-        this.pad(
-          bar.triad.map((n) => midi(bar.root + 12 + n)),
-          t,
-          stepDur * 15.5,
-          bus
-        );
-      }
+    } catch (error) {
+      // Даже если браузер не дал создать часть узлов, бонус не должен
+      // оставить шину без звука или уронить запуск музыки.
+      console.warn("[bonus music] не удалось запланировать встроенную тему", error);
     }
     this.applyVolumes();
   }
@@ -819,6 +842,11 @@ export class AudioEngine {
     if (this.bonusRemaining <= 0) {
       this.stopBonusMusic();
       return;
+    }
+    if (!this.bonusSource && !this.bonusFallbackGain) {
+      // Загруженный внешний трек мог не стартовать (ошибка/пауза/обрыв):
+      // возвращаем слышимую запасную тему вместо тишины.
+      this.startBonusFallback();
     }
 
     if (!this.bonusAnalyser || !this.bonusData) return;
@@ -913,7 +941,7 @@ export class AudioEngine {
    * Смещение старта «с активного момента»: по умолчанию 30% длительности,
    * либо startAt (сек) / startFraction (0..0.9) из tracks.json.
    */
-  discoStartOffset(duration, meta = null) {
+  playlistStartOffset(duration, meta = null) {
     if (!(duration > 0)) return 0;
     const startAt = Number(meta?.startAt);
     if (Number.isFinite(startAt) && startAt >= 0) {
@@ -922,7 +950,7 @@ export class AudioEngine {
     const startFraction = Number(meta?.startFraction);
     const fraction = Number.isFinite(startFraction)
       ? Math.min(0.9, Math.max(0, startFraction))
-      : DISCO_START_FRACTION;
+      : PLAYLIST_START_FRACTION;
     return duration * fraction;
   }
 
@@ -932,7 +960,7 @@ export class AudioEngine {
     this.discoBuffer = buffer;
     this.discoMeta = meta;
     this.discoFallback = false;
-    this.discoOffset = this.discoStartOffset(buffer.duration || 0, meta);
+    this.discoOffset = this.playlistStartOffset(buffer.duration || 0, meta);
     this.stopDiscoFallback();
     if (this.discoPaused) return;
     this.startDiscoSource(this.discoOffset);
