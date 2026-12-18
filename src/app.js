@@ -75,6 +75,7 @@ import {
   questIcon,
   questReward,
   questTitle,
+  recordQuestMetric,
   weekKey,
 } from "./core/quests.js";
 import {
@@ -1185,7 +1186,7 @@ export class App {
     this.dom.choiceScore.textContent = formatNumber(CHOICE_SCORE);
     this.showScreens(["hud", "choice"]);
     this.audio.setDucked(true);
-    if (this.game?.adminNeonBeat) {
+    if (this.game?.adminNeonActive) {
       // Админский «Неон-бит» не теряем на развилке: ждём выбора и
       // продолжаем с оставшимися секундами при возврате в игру.
       this.audio.pauseBonus();
@@ -3285,9 +3286,15 @@ export class App {
   }
 
   markAdminCheat() {
-    // админ-панель есть и у разработчика: любой её рычаг делает забег
-    // нерезультативным, иначе тестовые очки попадут в лидерборды
-    if (this.isAdminMode()) this.runNonScoring = true;
+    // У админа включённая панель всегда выключает зачёт. У разработчика
+    // зачёт определяется галочкой «Текущий и следующие забеги идут в зачёт»:
+    // при включённой галочке тестовые ручки не должны молча лишать забег
+    // квестов, очков и лидербордов.
+    if (this.isDeveloper()) {
+      this.runNonScoring = !this.devRunCounts;
+    } else if (this.isAdminMode()) {
+      this.runNonScoring = true;
+    }
   }
 
   /* ---------------------------------------------------------------- */
@@ -3988,7 +3995,7 @@ export class App {
         button.disabled = !active || !paused;
       });
     if (this.dom.adminNeonBtn) {
-      const on = Boolean(this.game?.adminNeonBeat || this.audio.bonusActive);
+      const on = Boolean(this.game?.adminNeonActive || this.audio.bonusActive);
       this.dom.adminNeonBtn.classList.toggle("on", on);
       this.dom.adminNeonBtn.setAttribute("aria-pressed", on ? "true" : "false");
       this.dom.adminNeonBtn.textContent = on
@@ -5109,20 +5116,42 @@ export class App {
     this.saveQuestProgress();
   }
 
+  /**
+   * Запуск ракеты засчитывается квестам сразу в момент старта: так прогресс
+   * не зависит от того, дошла ли катсцена до экрана поражения. В админском
+   * забеге (когда он не идёт в зачёт) квесты не трогаем.
+   */
+  onRocketLaunched() {
+    if (this.runNonScoring) return;
+    this.ensureQuestsReady();
+    const before = this.claimableQuests();
+    const changed = recordQuestMetric(this.questProgress, this.quests, "nukes", 1);
+    if (changed) this.saveQuestProgress();
+    this.refreshQuestBadge();
+    if (this.questsOpen) this.renderQuests();
+    if (changed && this.claimableQuests() > before) {
+      this.toast("Квест выполнен! Награда ждёт в разделе «Квесты»");
+    }
+  }
+
+  ensureQuestsReady() {
+    if (this.quests) return;
+    // сеть могла ещё не ответить: набор всё равно детерминирован, поэтому
+    // прогресс не теряется и совпадёт с облачным
+    const now = new Date();
+    this.quests = { daily: generateDaily(now), weekly: generateWeekly(now) };
+    this.syncQuestProgressPeriods();
+  }
+
   /** Итоги забега → прогресс квестов. Вызывается только для честных забегов. */
   recordQuestRun(stats) {
-    if (!this.quests) {
-      // сеть могла ещё не ответить: набор всё равно детерминирован, поэтому
-      // прогресс за забег не теряется и совпадёт с облачным
-      const now = new Date();
-      this.quests = { daily: generateDaily(now), weekly: generateWeekly(now) };
-      this.syncQuestProgressPeriods();
-    }
+    this.ensureQuestsReady();
     const metrics = {
       score: Math.max(0, Math.floor(Number(stats?.score) || 0)),
       jumped: Math.max(0, Math.floor(Number(stats?.jumped) || 0)),
       slid: Math.max(0, Math.floor(Number(stats?.slid) || 0)),
-      nukes: Math.max(0, Math.floor(Number(stats?.nukes) || 0)),
+      // ракета уже засчитана в onRocketLaunched(), здесь не задваиваем
+      nukes: 0,
       roof: stats?.roofDone ? 1 : 0,
       sewer: stats?.sewerDone ? 1 : 0,
     };

@@ -400,8 +400,38 @@ export function normalizeQuestProgress(raw) {
 }
 
 /**
- * Обновляет прогресс по итогам забега. `metrics` — те же поля, что отдаёт
- * игра: score, jumped, slid, nukes, roof, sewer.
+ * Засчитывает разовое событие (например, запуск ракеты) в подходящие
+ * квесты. Нужен для событий, которые происходят до экрана поражения:
+ * прогресс виден сразу и не зависит от того, доживёт ли игрок до конца
+ * катсцены.
+ */
+export function recordQuestMetric(progress, quests, metric, amount = 1) {
+  let changed = false;
+  if (!progress || !quests) return changed;
+  const add = Math.max(0, Math.floor(Number(amount) || 0));
+  if (!add) return changed;
+  for (const section of ["daily", "weekly"]) {
+    const quest = quests[section];
+    const state = progress[section];
+    if (!quest || !state || state.period !== quest.period) continue;
+    for (const item of quest.items) {
+      const def = questDef(item.id);
+      if (!def || def.metric !== metric) continue;
+      const current = Number(state.progress[item.id]) || 0;
+      const next = Math.min(item.target, current + add);
+      if (next !== current) {
+        state.progress[item.id] = next;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+/**
+ * Обновляет прогресс по итогам забега. `metrics` — поля, которые отдаёт
+ * игра: score, jumped, slid, roof, sewer. Запуск ракеты приходит отдельным
+ * событием recordQuestMetric() в момент старта, чтобы не задваивать счёт.
  */
 export function applyRunToProgress(progress, quests, metrics) {
   let changed = false;

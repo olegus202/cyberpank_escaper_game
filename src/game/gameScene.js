@@ -87,7 +87,7 @@ export class GameScene {
     this.transitionIndex = 0;
     this.wrapT = 0;
     this.bonusWasActive = false;
-    this.adminNeonBeat = false;
+    this.adminNeonActive = false;
 
     this.buildLights();
     buildSky(this.scene, { moon: true, stars: 900 });
@@ -569,7 +569,7 @@ export class GameScene {
     this.app.audio.stopDiscoMusic(true);
     this.discoBall.reset();
     this.bonusWasActive = false;
-    this.adminNeonBeat = false;
+    this.adminNeonActive = false;
     this.world.clearBonusPickups();
     this.world.setBonusVisual(null);
     this.phase = "running";
@@ -613,6 +613,7 @@ export class GameScene {
     this.jumpedCount = 0;
     this.slidCount = 0;
     this.nukeLaunched = 0;
+    this.nukeQuestCounted = false;
     this.roofCompleted = false;
     this.sewerCompleted = false;
     this.applySkinFx();
@@ -847,7 +848,7 @@ export class GameScene {
 
   activateBonus() {
     if (!this.bonusWindowOpen()) return;
-    this.adminNeonBeat = false;
+    this.adminNeonActive = false;
     this.bonusWasActive = true;
     this.app.audio.playBonusMusic();
     this.app.onBonusStarted();
@@ -859,9 +860,9 @@ export class GameScene {
    * работает в коллекторе/на крышах до конца своих 15 секунд.
    */
   cancelBonus(force = true) {
-    if (!force && this.adminNeonBeat) return;
+    if (!force && this.adminNeonActive) return;
     const wasActive = this.app.audio.bonusActive;
-    this.adminNeonBeat = false;
+    this.adminNeonActive = false;
     this.bonusWasActive = false;
     if (wasActive) this.app.audio.stopBonusMusic();
     this.discoBall.setEnabled(false);
@@ -923,11 +924,11 @@ export class GameScene {
       this.app.toast("АДМИН-НЕОН-БИТ ВЫКЛЮЧЕН");
       return false;
     }
-    this.adminNeonBeat = true;
+    this.adminNeonActive = true;
     this.bonusWasActive = true;
     this.app.audio.playBonusMusic({ paused: true });
     if (!this.app.audio.bonusActive) {
-      this.adminNeonBeat = false;
+      this.adminNeonActive = false;
       this.bonusWasActive = false;
       this.discoBall.setEnabled(false);
       return false;
@@ -939,8 +940,8 @@ export class GameScene {
 
   stopAdminNeon(silent = false) {
     const wasOn =
-      this.adminNeonBeat || this.discoBall.enabled || this.app.audio.bonusActive;
-    if (this.adminNeonBeat) {
+      this.adminNeonActive || this.discoBall.enabled || this.app.audio.bonusActive;
+    if (this.adminNeonActive) {
       this.cancelBonus();
     } else if (!this.app.audio.bonusActive) {
       this.discoBall.setEnabled(false);
@@ -1212,13 +1213,40 @@ export class GameScene {
     this.app.flashHit(false);
   }
 
+  /**
+   * Ставит бегуна на землю для концовки с ракетой: если игрок нажал «Да»
+   * в прыжке или подкате, катсцена не должна начинаться с висящего в
+   * воздухе персонажа. Тень возвращаем на асфальт под ноги.
+   */
+  groundRunnerForCutscene() {
+    const p = this.player;
+    p.y = 0;
+    p.vy = 0;
+    p.grounded = true;
+    p.sliding = 0;
+    p.support = 0;
+    const r = this.runner;
+    r.slideLift = 0;
+    r.boost = false;
+    r.group.position.set(p.x, 0, 0);
+    r.group.rotation.set(0, 0, 0);
+    r.contactShadow.position.y = 0.012;
+    r.contactShadow.material.opacity = 0.65;
+  }
+
   /* ---------------------------------------------------------------- */
   startNuke() {
     if (this.phase !== "running") return;
     this.cancelBonus();
     // запуск ракеты засчитывается квесту: счёт фиксируется, но счётчики
     // забега должны пережить развилку и попасть на экран поражения
+    this.groundRunnerForCutscene();
     this.nukeLaunched = 1;
+    if (!this.nukeQuestCounted) {
+      // квест засчитываем сразу на старте ракеты, не дожидаясь конца катсцены
+      this.nukeQuestCounted = true;
+      this.app.onRocketLaunched?.();
+    }
     /*
      * Счёт ядерной концовки задаётся один раз, ровно на 3000, и дальше не
      * растёт. Дистанцию и чипы подгоняем под это число: иначе при пороге
@@ -1262,7 +1290,7 @@ export class GameScene {
     const bonusVisual = this.app.audio.bonusVisual();
     if (this.bonusWasActive && !bonusVisual.active) {
       this.bonusWasActive = false;
-      this.adminNeonBeat = false;
+      this.adminNeonActive = false;
       this.app.onBonusEnded();
     } else if (bonusVisual.active) {
       this.bonusWasActive = true;
@@ -1653,6 +1681,9 @@ export class GameScene {
     } else if (this.phase === "nuking") {
       this.nukeT += dt;
       this.speed = damp(this.speed, 0, 3.2, dt);
+      // всё время падения ракеты игрок стоит на земле, даже если выбор
+      // пришёлся на прыжок или подкат
+      this.groundRunnerForCutscene();
       this.world.update(dt, this.speed, this.player);
       this.rain.update(dt, this.speed, this.player.x, 7);
       this.runner.update(dt, "idle", 0);
