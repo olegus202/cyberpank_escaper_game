@@ -15,6 +15,8 @@ const MAX_SPEED = 42;
 const BOOST_DURATION = 10;
 const MAGNET_DURATION = 15;
 const DOUBLE_DURATION = 15;
+const NEON_BEAT_DURATION = 15;
+const NEON_SHIELD_CHARGES = 3;
 export const CHOICE_SCORE = 3000;
 const POLICE_SCORE = 5000;
 const TARGET_SCORE = 6000;
@@ -71,6 +73,7 @@ export class GameScene {
     this.jumpScale = 1;
     this.slideScale = 1;
     this.shield = false;
+    this.shieldUses = 0;
     this.shieldGrace = 0;
     this.sewerActive = false;
     this.sewerT = 0;
@@ -585,6 +588,7 @@ export class GameScene {
     this.magnet = 0;
     this.doubleCoins = 0;
     this.shield = false;
+    this.shieldUses = 0;
     this.shieldGrace = 0;
     this.world.magnetActive = false;
     this.world.doubleCoins = false;
@@ -805,11 +809,18 @@ export class GameScene {
     this.app.onBoostStarted();
   }
 
+  grantShieldCharges(charges = 1) {
+    const count = Math.max(1, Math.floor(Number(charges) || 1));
+    this.shieldUses = Math.max(this.shieldUses || 0, count);
+    this.shield = this.shieldUses > 0;
+    this.runner.setShield(this.shield);
+    return this.shieldUses;
+  }
+
   activateShield() {
-    this.shield = true;
-    this.runner.setShield(true);
+    const uses = this.grantShieldCharges(1);
     this.app.audio.sfx("shield");
-    this.app.onShieldStarted();
+    this.app.onShieldStarted(uses);
   }
 
   activateMagnet() {
@@ -846,11 +857,27 @@ export class GameScene {
     );
   }
 
+  /**
+   * Награда за «Неон-бит»: мгновенно +100 монет и усиления на всё время
+   * бонуса — прыжок ×2, магнит, монеты ×2 и щит на три столкновения.
+   */
+  grantNeonBeatRewards() {
+    this.world.coinsCollected = (this.world.coinsCollected || 0) + 100;
+    this.boost = Math.max(this.boost || 0, NEON_BEAT_DURATION);
+    this.runner.boost = true;
+    this.magnet = Math.max(this.magnet || 0, NEON_BEAT_DURATION);
+    this.world.magnetActive = true;
+    this.doubleCoins = Math.max(this.doubleCoins || 0, NEON_BEAT_DURATION);
+    this.world.doubleCoins = true;
+    this.grantShieldCharges(NEON_SHIELD_CHARGES);
+  }
+
   activateBonus() {
     if (!this.bonusWindowOpen()) return;
     this.adminNeonActive = false;
     this.bonusWasActive = true;
     this.app.audio.playBonusMusic();
+    if (this.app.audio.bonusActive) this.grantNeonBeatRewards();
     this.app.onBonusStarted();
   }
 
@@ -885,10 +912,9 @@ export class GameScene {
   }
 
   adminShield() {
-    this.shield = true;
-    this.runner.setShield(true);
+    const uses = this.grantShieldCharges(1);
     this.app.audio.sfx("shield");
-    this.app.toast("АДМИН-ЩИТ · одно столкновение будет поглощено");
+    this.app.toast(`АДМИН-ЩИТ · зарядов: ${uses}`);
   }
 
   adminMagnet(seconds = 30) {
@@ -933,8 +959,9 @@ export class GameScene {
       this.discoBall.setEnabled(false);
       return false;
     }
+    this.grantNeonBeatRewards();
     this.discoBall.setEnabled(true, this.world.sewerMode);
-    this.app.toast("АДМИН-НЕОН-БИТ ВКЛЮЧЁН · 15 секунд");
+    this.app.toast("АДМИН-НЕОН-БИТ ВКЛЮЧЁН · +100 МОНЕТ · 15 СЕКУНД");
     return true;
   }
 
@@ -955,6 +982,7 @@ export class GameScene {
     this.magnet = 0;
     this.doubleCoins = 0;
     this.shield = false;
+    this.shieldUses = 0;
     this.runner.setShield(false);
     this.shake = 0;
     this.world.magnetActive = false;
@@ -1005,12 +1033,14 @@ export class GameScene {
 
   /* ---------------------------------------------------------------- */
   absorbHit(hit = null) {
-    this.shield = false;
+    const left = Math.max(1, this.shieldUses || (this.shield ? 1 : 0));
+    this.shieldUses = Math.max(0, left - 1);
+    this.shield = this.shieldUses > 0;
     this.shieldGrace = 0.35;
     if (hit) this.world.destroyObstacle(hit);
-    this.runner.setShield(false);
+    this.runner.setShield(this.shield);
     this.app.audio.sfx("shieldBreak");
-    this.app.onShieldBreak();
+    this.app.onShieldBreak(this.shieldUses);
     this.app.flashHit(true);
     this.shake = Math.max(this.shake, 0.55);
   }
@@ -1023,6 +1053,8 @@ export class GameScene {
     this.phase = "crashing";
     this.crashT = 0;
     this.shake = 1.5;
+    this.shield = false;
+    this.shieldUses = 0;
     this.runner.boost = false;
     this.runner.setShield(false);
     this.app.audio.sfx("hit");
@@ -1199,6 +1231,7 @@ export class GameScene {
     }
     this.runner.boost = false;
     this.shield = false;
+    this.shieldUses = 0;
     this.runner.setShield(false);
     this.wrapCloth.visible = true;
     const rings = this.wrapCloth.userData.rings;
@@ -1272,6 +1305,7 @@ export class GameScene {
     this.nukeT = 0;
     this.boost = 0;
     this.shield = false;
+    this.shieldUses = 0;
     this.runner.boost = false;
     this.runner.setShield(false);
     this.nuke.launch();
@@ -1321,6 +1355,14 @@ export class GameScene {
       this.boost = Math.max(0, this.boost - dt);
       this.magnet = Math.max(0, this.magnet - dt);
       this.doubleCoins = Math.max(0, this.doubleCoins - dt);
+      // Пока идёт «Неон-бит», его усиления не заканчиваются раньше музыки
+      // (даже если бонус переживает переход в админском режиме).
+      if (bonusVisual.active) {
+        const left = Math.max(0, Number(bonusVisual.remaining) || 0);
+        this.boost = Math.max(this.boost, left);
+        this.magnet = Math.max(this.magnet, left);
+        this.doubleCoins = Math.max(this.doubleCoins, left);
+      }
       this.world.magnetActive = this.magnet > 0;
       this.world.doubleCoins = this.doubleCoins > 0;
 
@@ -1786,20 +1828,20 @@ export class GameScene {
       }
       // бельевая верёвка: без щита это не удар, а заматывание (концовка 3)
       if (q.hit.wrap) {
-        if (this.shield) {
-          this.absorbHit(q.hit);
-        } else if (this.shieldGrace > 0) {
+        if (this.shieldGrace > 0) {
           this.world.destroyObstacle(q.hit);
+        } else if (this.shield) {
+          this.absorbHit(q.hit);
         } else {
           this.startWrap(q.hit);
           return;
         }
-      } else if (this.shield) {
-        // one-time save: vaporize the obstacle and keep running
-        this.absorbHit(q.hit);
       } else if (this.shieldGrace > 0) {
         // the shockwave is still active — clear anything overlapping too
         this.world.destroyObstacle(q.hit);
+      } else if (this.shield) {
+        // vaporize the obstacle and keep running, spending one shield charge
+        this.absorbHit(q.hit);
       } else {
         this.crash();
         return;

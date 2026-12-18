@@ -307,6 +307,7 @@ export class App {
       doubleBar: document.getElementById("double-bar"),
       bonusBar: document.getElementById("bonus-bar"),
       hudShield: document.getElementById("hud-shield"),
+      hudShieldLabel: document.getElementById("hud-shield-label"),
       hudPolice: document.getElementById("hud-police"),
       hudScreen: document.getElementById("screen-hud"),
       fade: document.getElementById("fade"),
@@ -5920,6 +5921,13 @@ export class App {
       this.dom.hudBonus.hidden = true;
     }
 
+    const shieldUses = Math.max(0, Math.floor(Number(this.game.shieldUses) || 0));
+    if (this.dom.hudShieldLabel) {
+      const label = shieldUses > 1 ? `ЩИТ ×${shieldUses}` : "ЩИТ";
+      if (this.dom.hudShieldLabel.textContent !== label) {
+        this.dom.hudShieldLabel.textContent = label;
+      }
+    }
     this.dom.hudShield.hidden = !this.game.shield;
   }
 
@@ -5933,8 +5941,13 @@ export class App {
     this.toast(`Прыжок ×2 — ${this.durationText(this.game.boostDuration)} секунд`);
   }
 
-  onShieldStarted() {
-    this.toast("Щит активен — поглотит одно столкновение");
+  onShieldStarted(uses = 1) {
+    const count = Math.max(1, Math.floor(Number(uses) || 1));
+    this.toast(
+      count > 1
+        ? `Щит активен — зарядов: ${count}`
+        : "Щит активен — поглотит одно столкновение"
+    );
   }
 
   onMagnetStarted() {
@@ -5946,7 +5959,7 @@ export class App {
   }
 
   onBonusStarted() {
-    this.toast("НЕОН-БИТ · 15 СЕКУНД ДРУГОЙ МУЗЫКИ");
+    this.toast("НЕОН-БИТ · +100 МОНЕТ · БУСТ, МАГНИТ, ×2, ЩИТ ×3");
     this.audio.sfx("bonus");
   }
 
@@ -5954,8 +5967,9 @@ export class App {
     if (this.state === "playing") this.toast("НЕОН-БИТ ЗАВЕРШЁН");
   }
 
-  onShieldBreak() {
-    this.toast("ЩИТ ПОГЛОТИЛ УДАР");
+  onShieldBreak(remaining = 0) {
+    const left = Math.max(0, Math.floor(Number(remaining) || 0));
+    this.toast(left > 0 ? `ЩИТ ПОГЛОТИЛ УДАР · ОСТАЛОСЬ ${left}` : "ЩИТ ПОГЛОТИЛ УДАР");
   }
 
   onGhostDodge() {
