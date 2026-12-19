@@ -1,0 +1,7 @@
+# Made in Blockbench 4.12.5
+newmtl m_ba7c7ea9-7987-693b-402a-ffc37debbd16
+map_Kd ../../../textures/base/PixelSmallSurfaceBarrierTexture.png
+newmtl m_cc15793a-02de-6d53-448d-99c672c9824b
+map_Kd ../../../textures/lighting/PixelSmallSurfaceBarrierLightingTexture.png
+map_Ke ../../../textures/lighting/PixelSmallSurfaceBarrierLightingTexture.png
+newmtl none

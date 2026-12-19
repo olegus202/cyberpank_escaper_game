@@ -177,7 +177,7 @@ export class App {
     this.adminSkinId = "";
     this.devRunCounts = true;
     this.runNonScoring = false;
-    // «Пиксели»: пиксельные здания по бокам улицы (переключаются до забега)
+    // «Пиксели»: пиксельные здания и низкие барьеры (переключаются до забега)
     this.pixelBuildings = false;
     this.pixelToggleToken = 0;
     // редактор лидерборда (глобальные правки поверх content/leaderboard)
@@ -4004,7 +4004,7 @@ export class App {
       this.pixelBuildings = false;
       this.menu?.setPixelBuildings?.(false);
       this.game?.setPixelBuildings?.(false);
-      this.toast("Не удалось загрузить пиксельные здания");
+      this.toast("Не удалось загрузить пиксельные модели");
       this.refreshAdminPanel();
     };
     Promise.all(pending)
@@ -4103,7 +4103,7 @@ export class App {
       this.dom.adminPixels.disabled = !dev || !canPixels;
       if (this.dom.adminPixelsNote) {
         this.dom.adminPixelsNote.textContent = canPixels
-          ? "Включите до старта забега: по бокам улицы появятся пиксельные дома из PixelBuilding с обычной и неоновой текстурами."
+          ? "Включите до старта забега: по бокам улицы появятся пиксельные дома из PixelBuilding, а низкие барьеры — из PixelSmallSurfaceBarrier с обычной и неоновой текстурами."
           : "Пиксели недоступны во время забега — переключите их до старта.";
       }
     }

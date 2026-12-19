@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
 import { City } from "../graphics/city.js";
 import {
   asphaltTexture,
@@ -57,6 +58,111 @@ const box = (material, sx, sy, sz, x = 0, y = 0, z = 0) => {
   return mesh;
 };
 box.geo = new THREE.BoxGeometry(1, 1, 1);
+
+const PIXEL_BARRIER_MODEL_URL = "models/obj/base/PixelSmallSurfaceBarrier.obj";
+const PIXEL_BARRIER_BASE_TEXTURE_URL = "textures/base/PixelSmallSurfaceBarrierTexture.png";
+const PIXEL_BARRIER_LIGHTING_TEXTURE_URL = "textures/lighting/PixelSmallSurfaceBarrierLightingTexture.png";
+// 16 px основания модели из Blockbench = 2.0 игровых единицы; крышка 18 px
+// даёт 2.25 — ровно по ширине хитбокса (2×1.12). По высоте и глубине
+// вписываем барьер в габариты старого низкого барьера, чтобы его верх
+// оставался на привычной высоте прыжка. Положительный Z модели — перед,
+// поэтому модель не поворачиваем.
+const PIXEL_BARRIER_TARGET_WIDTH = 2.25;
+const PIXEL_BARRIER_TARGET_HEIGHT = 1.0;
+const PIXEL_BARRIER_TARGET_DEPTH = 0.55;
+
+let pixelBarrierAssetsPromise = null;
+
+function loadPixelBarrierAssets() {
+  if (pixelBarrierAssetsPromise) return pixelBarrierAssetsPromise;
+  const loader = new THREE.TextureLoader();
+  pixelBarrierAssetsPromise = Promise.all([
+    fetch(new URL(PIXEL_BARRIER_MODEL_URL, document.baseURI).href).then((res) => {
+      if (!res.ok) throw new Error(`PixelSmallSurfaceBarrier.obj: HTTP ${res.status}`);
+      return res.text();
+    }),
+    loader.loadAsync(new URL(PIXEL_BARRIER_BASE_TEXTURE_URL, document.baseURI).href),
+    loader.loadAsync(new URL(PIXEL_BARRIER_LIGHTING_TEXTURE_URL, document.baseURI).href),
+  ])
+    .then(([objText, baseMap, lightingMap]) => {
+      const root = new OBJLoader().parse(objText);
+      const meshes = [];
+      root.traverse((obj) => {
+        if (obj.isMesh && obj.geometry?.attributes?.position) meshes.push(obj);
+      });
+      if (!meshes.length) throw new Error("PixelSmallSurfaceBarrier.obj: не найдена геометрия");
+
+      const bounds = new THREE.Box3();
+      for (const mesh of meshes) {
+        mesh.geometry.computeBoundingBox();
+        bounds.union(mesh.geometry.boundingBox);
+      }
+      const size = bounds.getSize(new THREE.Vector3());
+      const center = bounds.getCenter(new THREE.Vector3());
+      if (!(size.x > 0 && size.y > 0 && size.z > 0)) {
+        throw new Error("PixelSmallSurfaceBarrier.obj: пустая геометрия");
+      }
+
+      for (const tex of [baseMap, lightingMap]) {
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.magFilter = THREE.NearestFilter;
+        tex.minFilter = THREE.NearestMipmapLinearFilter;
+        tex.anisotropy = 4;
+        tex.needsUpdate = true;
+      }
+
+      const materialNames = [];
+      for (const mesh of meshes) {
+        const name = mesh.material?.name || "";
+        if (!materialNames.includes(name)) materialNames.push(name);
+      }
+      const lightMaterialNames = new Set(materialNames.slice(1));
+
+      const baseMaterial = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: baseMap,
+        roughness: 0.55,
+        metalness: 0.28,
+      });
+      baseMaterial.name = "PixelBarrierBaseMaterial";
+
+      const lightMaterial = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: lightingMap,
+        emissive: 0xffffff,
+        emissiveMap: lightingMap,
+        emissiveIntensity: 2.2,
+        roughness: 0.35,
+        metalness: 0.15,
+        toneMapped: false,
+      });
+      lightMaterial.name = "PixelBarrierLightMaterial";
+
+      const sx = PIXEL_BARRIER_TARGET_WIDTH / size.x;
+      const sy = PIXEL_BARRIER_TARGET_HEIGHT / size.y;
+      const sz = PIXEL_BARRIER_TARGET_DEPTH / size.z;
+      const template = new THREE.Group();
+      template.name = "PixelSmallSurfaceBarrier";
+      for (const mesh of meshes) {
+        const geometry = mesh.geometry;
+        geometry.translate(-center.x, -bounds.min.y, -center.z);
+        geometry.scale(sx, sy, sz);
+        geometry.computeBoundingBox();
+        geometry.computeBoundingSphere();
+        const useLight = lightMaterialNames.has(mesh.material?.name || "");
+        const part = new THREE.Mesh(geometry, useLight ? lightMaterial : baseMaterial);
+        part.castShadow = true;
+        part.receiveShadow = true;
+        template.add(part);
+      }
+      return { template, baseMaterial, lightMaterial };
+    })
+    .catch((error) => {
+      pixelBarrierAssetsPromise = null;
+      throw error;
+    });
+  return pixelBarrierAssetsPromise;
+}
 
 const emissive = (color, intensity = 2.2, base = 0x03040a) =>
   new THREE.MeshStandardMaterial({
@@ -148,6 +254,9 @@ export class World {
     this.exitHoleOpen = false;
     this.sewerCeilingUniforms = null;
     this.barrierHistory = [[], [], []];
+    this.pixelBarrierRequested = false;
+    this.pixelBarrierAssets = null;
+    this.pixelBarrierPromise = null;
 
     this.initMaterials();
     this.buildRoad();
@@ -156,6 +265,7 @@ export class World {
     });
     this.buildSewer();
     this.buildDashes();
+    this.preloadPixelBarrierAssets();
     this.collectBonusNeon();
     this.reset();
   }
@@ -1107,6 +1217,12 @@ export class World {
     ];
     // street signage has nothing to do underground: it is hidden, not tinted
     this.signMats = new Set([m.wideSign, m.targetSign]);
+    if (this.pixelBarrierAssets) {
+      pairs.push(
+        [this.pixelBarrierAssets.baseMaterial, m.sewerStripe],
+        [this.pixelBarrierAssets.lightMaterial, m.sewerNeon]
+      );
+    }
     this.lookMap = new Map(pairs);
   }
 
@@ -1199,9 +1315,111 @@ export class World {
   }
 
   /* ================================================================ */
-  /** Переключает пиксельные дома по бокам улицы (обычно только до забега). */
+  /** Переключает пиксельные дома и низкие барьеры (обычно только до забега). */
   setPixelBuildings(enabled) {
-    return this.city.setPixelMode(enabled);
+    const on = Boolean(enabled);
+    const cityPromise = this.city.setPixelMode(on);
+    const barrierPromise = this.setPixelBarrierMode(on);
+    return Promise.all([cityPromise, barrierPromise]).then(([cityOk, barrierOk]) => {
+      if (!on) return true;
+      return Boolean(cityOk) && Boolean(barrierOk);
+    });
+  }
+
+  shouldUsePixelBarrier() {
+    return Boolean(this.pixelBarrierRequested && this.pixelBarrierAssets);
+  }
+
+  preloadPixelBarrierAssets() {
+    if (this.pixelBarrierAssets) return Promise.resolve(this.pixelBarrierAssets);
+    if (!this.pixelBarrierPromise) {
+      this.pixelBarrierPromise = loadPixelBarrierAssets()
+        .then((assets) => {
+          this.pixelBarrierAssets = assets;
+          if (this.lookMap) this.addPixelBarrierLookMap();
+          if (this.pixelBarrierRequested) {
+            this.applyPixelBarrierVisuals(true);
+            this.collectBonusNeon();
+          }
+          return assets;
+        })
+        .catch((error) => {
+          this.pixelBarrierPromise = null;
+          console.warn("PixelSmallSurfaceBarrier не загружен:", error);
+          return null;
+        });
+    }
+    return this.pixelBarrierPromise;
+  }
+
+  setPixelBarrierMode(enabled) {
+    const on = Boolean(enabled);
+    this.pixelBarrierRequested = on;
+    if (!on) {
+      this.applyPixelBarrierVisuals(false);
+      this.collectBonusNeon();
+      return Promise.resolve(true);
+    }
+    if (this.pixelBarrierAssets) {
+      this.applyPixelBarrierVisuals(true);
+      this.collectBonusNeon();
+      return Promise.resolve(true);
+    }
+    return this.preloadPixelBarrierAssets().then((assets) => {
+      if (!assets) {
+        if (this.pixelBarrierRequested) this.pixelBarrierRequested = false;
+        return false;
+      }
+      if (this.pixelBarrierRequested) {
+        this.applyPixelBarrierVisuals(true);
+        this.collectBonusNeon();
+      }
+      return true;
+    });
+  }
+
+  addPixelBarrierLookMap() {
+    if (!this.lookMap || !this.pixelBarrierAssets) return;
+    this.lookMap.set(this.pixelBarrierAssets.baseMaterial, this.mats.sewerStripe);
+    this.lookMap.set(this.pixelBarrierAssets.lightMaterial, this.mats.sewerNeon);
+  }
+
+  applyPixelBarrierVisuals(usePixel) {
+    const pixel = Boolean(usePixel && this.pixelBarrierAssets);
+    for (const o of this.obstacles) {
+      if (o.type !== "barrier") continue;
+      if (Boolean(o.pixelBarrierVisual) === pixel) continue;
+      this.renderBarrier(o, pixel);
+    }
+  }
+
+  renderBarrier(o, usePixel) {
+    const group = o.group;
+    for (const child of [...group.children]) group.remove(child);
+    if (usePixel && this.pixelBarrierAssets) {
+      // +Z модели уже смотрит вперёд, к камере: разворот не нужен.
+      group.add(this.pixelBarrierAssets.template.clone(true));
+      o.pixelBarrierVisual = true;
+      return;
+    }
+    this.addStandardBarrier(group);
+    o.pixelBarrierVisual = false;
+  }
+
+  addStandardBarrier(group) {
+    const base = box(this.mats.dark, 2.2, 0.14, 0.55, 0, 0.07, 0);
+    base.castShadow = true;
+    const body = box(this.mats.hazard, 2.0, 0.55, 0.34, 0, 0.45, 0);
+    const top = box(this.mats.amber, 2.24, 0.09, 0.46, 0, 0.88, 0);
+    const legL = box(this.mats.metal, 0.12, 0.5, 0.5, -0.98, 0.25, 0);
+    const legR = box(this.mats.metal, 0.12, 0.5, 0.5, 0.98, 0.25, 0);
+    group.add(base, body, top, legL, legR);
+
+    const lampL = new THREE.Mesh(this.geo.lamp, this.mats.red);
+    lampL.position.set(-1.05, 0.98, 0);
+    const lampR = lampL.clone();
+    lampR.position.x = 1.05;
+    group.add(lampL, lampR);
   }
 
   /* ================================================================ */
@@ -1993,20 +2211,7 @@ export class World {
     };
 
     if (type === "barrier") {
-      const base = box(this.mats.dark, 2.2, 0.14, 0.55, 0, 0.07, 0);
-      base.castShadow = true;
-      const body = box(this.mats.hazard, 2.0, 0.55, 0.34, 0, 0.45, 0);
-      const top = box(this.mats.amber, 2.24, 0.09, 0.46, 0, 0.88, 0);
-      const legL = box(this.mats.metal, 0.12, 0.5, 0.5, -0.98, 0.25, 0);
-      const legR = box(this.mats.metal, 0.12, 0.5, 0.5, 0.98, 0.25, 0);
-      group.add(base, body, top, legL, legR);
-
-      const lampL = new THREE.Mesh(this.geo.lamp, this.mats.red);
-      lampL.position.set(-1.05, 0.98, 0);
-      const lampR = lampL.clone();
-      lampR.position.x = 1.05;
-      group.add(lampL, lampR);
-
+      this.renderBarrier(o, this.shouldUsePixelBarrier());
       o.top = 0.94;
       o.halfW = 1.12;
       o.halfD = 0.3;
@@ -2832,6 +3037,11 @@ export class World {
       if (!entry || !entry.material || seen.has(entry.material)) continue;
       seen.add(entry.material);
       list.push(entry);
+    }
+
+    // Светящиеся огни пиксельного барьера тоже мигают в такт «Неон-биту».
+    if (this.pixelBarrierAssets?.lightMaterial && this.pixelBarrierRequested) {
+      add(this.pixelBarrierAssets.lightMaterial, "emissive");
     }
 
     this.bonusNeon = list;
