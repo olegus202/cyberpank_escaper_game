@@ -337,7 +337,8 @@ export class Runner {
     });
 
     this.magnetGroup = new THREE.Group();
-    this.magnetGroup.position.set(0.16, 0.3, 0.39);
+    this.magnetGroup.position.set(0, 0.28, 0.46);
+    this.magnetGroup.scale.setScalar(1.55);
     this.magnetGroup.visible = false;
     this.torso.add(this.magnetGroup);
 
@@ -453,9 +454,13 @@ export class Runner {
       toneMapped: false,
     });
 
+    this.moneyBagBaseX = 0.52;
+    this.moneyBagBaseY = 0.06;
+    this.moneyBagBaseRotationZ = -0.12;
     this.moneyBag = new THREE.Group();
-    this.moneyBag.position.set(0.31, 0.06, 0.34);
-    this.moneyBag.rotation.z = -0.12;
+    this.moneyBag.position.set(this.moneyBagBaseX, this.moneyBagBaseY, 0.36);
+    this.moneyBag.rotation.z = this.moneyBagBaseRotationZ;
+    this.moneyBag.scale.setScalar(1.25);
     this.moneyBag.visible = false;
     this.torso.add(this.moneyBag);
 
@@ -492,8 +497,8 @@ export class Runner {
           new THREE.Vector3(0.23, 0.16, -0.16),
           new THREE.Vector3(0.29, 0.5, -0.02),
           new THREE.Vector3(0.28, 0.52, 0.18),
-          new THREE.Vector3(0.24, 0.34, 0.34),
-          new THREE.Vector3(0.31, 0.25, 0.35),
+          new THREE.Vector3(0.3, 0.34, 0.34),
+          new THREE.Vector3(0.52, 0.25, 0.36),
         ]),
         18,
         0.022,
@@ -732,7 +737,7 @@ export class Runner {
       this.magnetTipMaterial.emissiveIntensity = 2.8 * wave;
       this.magnetGroup.rotation.z = Math.sin(t * 2.6) * 0.08;
       this.magnetGroup.rotation.y = Math.sin(t * 1.7) * 0.12;
-      this.magnetGroup.position.y = 0.3 + Math.sin(t * 4.2) * 0.008;
+      this.magnetGroup.position.y = 0.28 + Math.sin(t * 4.2) * 0.008;
       this.magnetRings.forEach((ring, i) => {
         const phase = (t * 0.78 + i / 3) % 1;
         ring.scale.setScalar(0.55 + phase * 1.9);
@@ -757,10 +762,14 @@ export class Runner {
 
     // coins x2: a money bag sways on the right hip, strap across the back
     if (this.doubleActive) {
-      const sway = Math.sin(t * 5.2);
-      this.moneyBag.rotation.z = -0.12 + sway * 0.06;
-      this.moneyBag.rotation.x = Math.sin(t * 3.4) * 0.05;
-      this.moneyBag.position.y = 0.06 + Math.abs(sway) * 0.012;
+      // Мешок подпрыгивает и встряхивается на каждом шаге бега: один шаг —
+      // это половина цикла runPhase, поэтому берём |sin(runPhase)| и sin(2·runPhase).
+      const step = Math.abs(Math.sin(this.runPhase));
+      const jiggle = Math.sin(this.runPhase * 2);
+      this.moneyBag.position.x = this.moneyBagBaseX + jiggle * 0.014;
+      this.moneyBag.position.y = this.moneyBagBaseY + step * 0.038;
+      this.moneyBag.rotation.z = this.moneyBagBaseRotationZ + jiggle * 0.11;
+      this.moneyBag.rotation.x = Math.sin(this.runPhase * 2 + 0.8) * 0.07;
       this.bagMaterial.emissiveIntensity = 0.28 + Math.max(0, Math.sin(t * 4.2)) * 0.12;
       this.bagRopeMaterial.emissiveIntensity = 0.35 + Math.max(0, Math.sin(t * 4.2 + 0.7)) * 0.15;
       this.moneyEmblemMaterial.opacity = 0.86 + Math.sin(t * 4) * 0.14;
@@ -810,7 +819,11 @@ export class Runner {
     this.doubleActive = Boolean(active);
     this.moneyBag.visible = this.doubleActive;
     this.bagStrap.visible = this.doubleActive;
-    if (!this.doubleActive) {
+    if (this.doubleActive) {
+      this.moneyBag.position.set(this.moneyBagBaseX, this.moneyBagBaseY, 0.36);
+      this.moneyBag.rotation.set(0, 0, this.moneyBagBaseRotationZ);
+      this.moneyEmblemMaterial.opacity = 1;
+    } else {
       this.moneyEmblemMaterial.opacity = 1;
     }
   }
