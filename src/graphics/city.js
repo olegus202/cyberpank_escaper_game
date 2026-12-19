@@ -293,7 +293,17 @@ export class City {
     for (const slot of this.buildingSlots) {
       const { w, d, h, x, z, side, rowIndex, span } = slot;
       const mesh = new THREE.Mesh(geometry, material);
-      mesh.scale.set(w / size.x, h / size.y, d / size.z);
+      // Случайный поворот на 90° вокруг вертикальной оси. Для повёрнутых
+      // на бок секторов меняем местами ширину/глубину, чтобы пятно застройки
+      // осталось ровно в исходном слоте w×d и не наезжало на дорогу.
+      const turns = randInt(0, 3);
+      const quarterTurn = turns % 2 === 1;
+      mesh.rotation.y = turns * (Math.PI / 2);
+      mesh.scale.set(
+        (quarterTurn ? d : w) / size.x,
+        h / size.y,
+        (quarterTurn ? w : d) / size.z
+      );
       // геометрия уже отцентрирована по X/Z и опущена на y=0
       mesh.position.y = 0;
       mesh.castShadow = false;

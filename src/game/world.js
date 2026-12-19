@@ -63,13 +63,10 @@ const PIXEL_BARRIER_MODEL_URL = "models/obj/base/PixelSmallSurfaceBarrier.obj";
 const PIXEL_BARRIER_BASE_TEXTURE_URL = "textures/base/PixelSmallSurfaceBarrierTexture.png";
 const PIXEL_BARRIER_LIGHTING_TEXTURE_URL = "textures/lighting/PixelSmallSurfaceBarrierLightingTexture.png";
 // 16 px основания модели из Blockbench = 2.0 игровых единицы; крышка 18 px
-// даёт 2.25 — ровно по ширине хитбокса (2×1.12). По высоте и глубине
-// вписываем барьер в габариты старого низкого барьера, чтобы его верх
-// оставался на привычной высоте прыжка. Положительный Z модели — перед,
-// поэтому модель не поворачиваем.
+// даёт 2.25 — по ширине хитбокса (2×1.12). Масштабируем модель ОДНИМ
+// коэффициентом по всем осям, чтобы не растягивать геометрию и пиксельные
+// текстуры. Положительный Z модели — перед (к камере), поэтому не поворачиваем.
 const PIXEL_BARRIER_TARGET_WIDTH = 2.25;
-const PIXEL_BARRIER_TARGET_HEIGHT = 1.0;
-const PIXEL_BARRIER_TARGET_DEPTH = 0.55;
 
 let pixelBarrierAssetsPromise = null;
 
@@ -138,15 +135,14 @@ function loadPixelBarrierAssets() {
       });
       lightMaterial.name = "PixelBarrierLightMaterial";
 
-      const sx = PIXEL_BARRIER_TARGET_WIDTH / size.x;
-      const sy = PIXEL_BARRIER_TARGET_HEIGHT / size.y;
-      const sz = PIXEL_BARRIER_TARGET_DEPTH / size.z;
+      const scale = PIXEL_BARRIER_TARGET_WIDTH / size.x;
       const template = new THREE.Group();
       template.name = "PixelSmallSurfaceBarrier";
       for (const mesh of meshes) {
         const geometry = mesh.geometry;
         geometry.translate(-center.x, -bounds.min.y, -center.z);
-        geometry.scale(sx, sy, sz);
+        // Единый масштаб для X/Y/Z: модель и UV-текстуры не искажаются.
+        geometry.scale(scale, scale, scale);
         geometry.computeBoundingBox();
         geometry.computeBoundingSphere();
         const useLight = lightMaterialNames.has(mesh.material?.name || "");
@@ -2196,6 +2192,8 @@ export class World {
   }
 
   createObstacle(type, lane, z, opts = {}) {
+    // Все препятствия смотрят лицом к камере: положительный Z модели — перед,
+    // поэтому группы препятствий не разворачиваем.
     const group = new THREE.Group();
     const o = {
       type,
