@@ -101,6 +101,9 @@ export class AudioEngine {
     this.bonusTrackCache = new Map();
     this.bonusLastFile = "";
     this.bonusToken = 0;
+    this.bonusPreload = null;
+    this.bonusPrepared = null;
+    this.bonusPreloadToken = 0;
     this.bonusFallback = false;
     this.bonusFallbackGain = null;
     this.bonusFallbackNext = 0;
@@ -178,8 +181,8 @@ export class AudioEngine {
     this.sfxBus = ctx.createGain();
     this.sfxBus.connect(master);
 
-    // Бонусная тема идёт отдельной шиной: обычный саундтрек приглушается,
-    // а анализатор даёт бит для вспышек экрана и неона.
+    // Бонусная тема идёт отдельной шиной: обычный саундтрек на время бонуса
+    // полностью выключается, а анализатор даёт бит для вспышек экрана и неона.
     this.bonusBus = ctx.createGain();
     this.bonusBus.gain.value = 0.0001;
     this.bonusAnalyser = ctx.createAnalyser();
@@ -350,6 +353,9 @@ export class AudioEngine {
     this.bonusFallbackNext = 0;
     this.bonusFallbackStep = 0;
     this.bonusLastBeatAt = -10;
+    this.bonusPreloadToken += 1;
+    this.bonusPreload = null;
+    this.bonusPrepared = null;
 
     this.discoBus = null;
     this.discoAnalyser = null;
@@ -507,11 +513,10 @@ export class AudioEngine {
     const { music, sfx } = this.settings.data;
     const t = this.ctx.currentTime;
     const duck = this.ducked ? 0.25 : 1;
-    // Приглушаем основной саундтрек, только когда дополнительная тема
-    // реально звучит. Иначе «зависший» флаг бонуса/шара мог оставить
-    // основную музыку почти беззвучной.
-    const proceduralDuck = this.extraMusicAudible() ? 0.07 : 1;
-    const musicTarget = music * 0.62 * duck * proceduralDuck;
+    // Пока звучит «Неон-бит» (или диско-тема), обычный саундтрек полностью
+    // выключен: бонусная музыка из public/music/bonus не смешивается с ним.
+    const extraThemeActive = Boolean(this.bonusActive || this.discoActive);
+    const musicTarget = extraThemeActive ? 0 : music * 0.62 * duck;
     const target = (param, value, smoothing, floor = 0) => {
       const safe = Number.isFinite(value) ? value : 0;
       const level = Math.max(floor, safe);
@@ -603,12 +608,27 @@ export class AudioEngine {
     this.bonusFallback = false;
     this.applyVolumes();
 
-    // Сразу запускаем встроенную тему, чтобы бонус не начинался с тишины,
-    // пока грузится внешний трек. Если файл успеет декодироваться — он
-    // заменит запасную тему; если нет, бонус всё равно звучит.
+    // Готовый трек из bonus/ запускаем синхронно, в тот же кадр: обычная
+    // музыка уже выключена, звучит только музыка «Неон-бита».
+    if (this.usePreparedBonus(startPaused)) {
+      return { ok: true, track: this.bonusMeta };
+    }
+
+    // Пока внешний трек ещё грузится (например, самый первый запуск),
+    // не оставляем бонус без звука — временно играет встроенная тема.
     // При запуске из паузы (админ-кнопка) тему не планируем заранее:
     // resumeBonus() запустит её или уже загруженный внешний трек.
     if (!startPaused) this.startBonusFallback();
+
+    // Если трек уже скачивается в фоне, дожидаемся именно его, а не
+    // начинаем второй параллельный запрос.
+    if (this.bonusPreload) {
+      await this.bonusPreload;
+      if (token !== this.bonusToken || !this.bonusActive) return { ok: false, reason: "cancelled" };
+      if (this.usePreparedBonus(startPaused)) {
+        return { ok: true, track: this.bonusMeta };
+      }
+    }
 
     const meta = await this.pickBonusTrack();
     if (token !== this.bonusToken || !this.bonusActive) return { ok: false, reason: "cancelled" };
@@ -616,12 +636,14 @@ export class AudioEngine {
     if (meta) {
       try {
         await this.startBonusBuffer(meta, token);
+        this.prepareBonusTrack();
         return { ok: true, track: meta };
       } catch (error) {
         console.warn("[bonus music] не удалось загрузить трек", meta.file, error);
       }
     }
     if (token !== this.bonusToken || !this.bonusActive) return { ok: false, reason: "cancelled" };
+    this.prepareBonusTrack();
     return { ok: true, fallback: true, track: this.bonusMeta };
   }
 
@@ -667,6 +689,57 @@ export class AudioEngine {
     const chosen = (pool.length ? pool : list)[Math.floor(Math.random() * (pool.length || list.length))];
     this.bonusLastFile = chosen.file;
     return chosen;
+  }
+
+  /**
+   * Заранее подгружает и декодирует следующий трек из bonus/. Благодаря
+   * этому «Неон-бит» стартует сразу с музыки плейлиста, а не с запасной
+   * синтезированной темы, пока идёт сетевой запрос.
+   */
+  prepareBonusTrack() {
+    if (this.bonusPrepared) return Promise.resolve(this.bonusPrepared);
+    if (this.bonusPreload) return this.bonusPreload;
+    if (!this.ensure()) return Promise.resolve(null);
+    const token = this.bonusPreloadToken;
+    const task = (async () => {
+      try {
+        const list = await this.loadBonusTracks();
+        if (token !== this.bonusPreloadToken) return null;
+        if (!list.length) return null;
+        const pool = list.filter((track) => track.file !== this.bonusLastFile);
+        const meta = (pool.length ? pool : list)[Math.floor(Math.random() * (pool.length || list.length))];
+        const buffer = await this.loadBonusBuffer(meta);
+        if (token !== this.bonusPreloadToken) return null;
+        const requested = this.playlistStartOffset(buffer.duration || 0, meta);
+        const offset = this.findAudibleBonusOffset(buffer, requested);
+        const prepared = { meta, buffer, offset };
+        this.bonusPrepared = prepared;
+        return prepared;
+      } catch (error) {
+        console.warn("[bonus music] не удалось заранее загрузить трек", error);
+        return null;
+      } finally {
+        if (token === this.bonusPreloadToken) this.bonusPreload = null;
+      }
+    })();
+    this.bonusPreload = task;
+    return task;
+  }
+
+  usePreparedBonus(startPaused = false) {
+    const prepared = this.bonusPrepared;
+    if (!prepared) return false;
+    this.bonusPrepared = null;
+    this.bonusBuffer = prepared.buffer;
+    this.bonusMeta = prepared.meta;
+    this.bonusFallback = false;
+    this.bonusLastFile = prepared.meta.file;
+    this.bonusOffset = Number.isFinite(prepared.offset)
+      ? prepared.offset
+      : this.playlistStartOffset(prepared.buffer.duration || 0, prepared.meta);
+    if (!startPaused) this.startBonusSource(this.bonusOffset);
+    this.prepareBonusTrack();
+    return true;
   }
 
   async loadBonusBuffer(meta) {

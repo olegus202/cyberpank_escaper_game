@@ -253,6 +253,9 @@ export class App {
     this.onResize();
     this.setupInput();
     this.setupAudioUnlock();
+    // «Неон-бит» должен стартовать сразу с трека из bonus/: пока игрок в
+    // меню, заранее скачиваем и декодируем следующий трек плейлиста.
+    this.audio.prepareBonusTrack().catch(() => {});
     this.scheduleNamePrompt();
     this.scheduleAccountPrompt();
     // переименование/бан могли выдать, пока игра была закрыта: подтягиваем
@@ -524,6 +527,7 @@ export class App {
     const unlock = () => {
       this.audio.resume();
       if (!this.audio.musicOn) this.audio.startMusic();
+      this.audio.prepareBonusTrack().catch(() => {});
     };
     window.addEventListener("pointerdown", unlock, { passive: true });
     window.addEventListener("keydown", unlock);
@@ -1111,6 +1115,7 @@ export class App {
     this.refreshQuests();
     this.audio.resume();
     if (!this.audio.musicOn) this.audio.startMusic();
+    this.audio.prepareBonusTrack().catch(() => {});
     this.transition(() => {
       this.prepareRunScoring();
       this.active = this.game;
@@ -1136,6 +1141,7 @@ export class App {
       }
       if (this.leaderboard.enabled) this.adoptRenameIfAny();
       this.refreshQuests();
+      this.audio.prepareBonusTrack().catch(() => {});
       this.transition(() => {
         this.prepareRunScoring();
         this.active = this.game;
