@@ -1,0 +1,8 @@
+# Made in Blockbench 4.12.5
+newmtl m_d6d2b3db-fb5e-eb84-1677-a318a863893d
+Ka 1.000000 1.000000 1.000000
+Kd 1.000000 1.000000 1.000000
+Ke 1.000000 1.000000 1.000000
+map_Kd ../../../textures/base/PixelBuildingTexture.png
+map_Ke ../../../textures/lighting/PixelBuildingLightingTexture.png
+newmtl none

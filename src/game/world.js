@@ -151,7 +151,9 @@ export class World {
 
     this.initMaterials();
     this.buildRoad();
-    this.city = new City(this.group);
+    this.city = new City(this.group, {
+      onNeonMaterialsChanged: () => this.collectBonusNeon(),
+    });
     this.buildSewer();
     this.buildDashes();
     this.collectBonusNeon();
@@ -1194,6 +1196,12 @@ export class World {
       this.group.add(fresh.group);
       this.obstacles[i] = fresh;
     }
+  }
+
+  /* ================================================================ */
+  /** Переключает пиксельные дома по бокам улицы (обычно только до забега). */
+  setPixelBuildings(enabled) {
+    return this.city.setPixelMode(enabled);
   }
 
   /* ================================================================ */

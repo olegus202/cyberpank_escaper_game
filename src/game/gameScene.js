@@ -157,6 +157,11 @@ export class GameScene {
   }
 
   /* ---------------------------------------------------------------- */
+  setPixelBuildings(enabled) {
+    return this.world.setPixelBuildings(enabled);
+  }
+
+  /* ---------------------------------------------------------------- */
   buildLights() {
     this.scene.add(new THREE.HemisphereLight(0x5a50c8, 0x05030c, 0.42));
 

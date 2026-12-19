@@ -177,6 +177,9 @@ export class App {
     this.adminSkinId = "";
     this.devRunCounts = true;
     this.runNonScoring = false;
+    // «Пиксели»: пиксельные здания по бокам улицы (переключаются до забега)
+    this.pixelBuildings = false;
+    this.pixelToggleToken = 0;
     // редактор лидерборда (глобальные правки поверх content/leaderboard)
     this.leaderboardEditorOpen = false;
     this.leaderboardSaving = false;
@@ -437,6 +440,8 @@ export class App {
       adminSpeed: document.getElementById("admin-speed"),
       adminSpeedOut: document.getElementById("admin-speed-out"),
       adminRunCounts: document.getElementById("admin-run-counts"),
+      adminPixels: document.getElementById("admin-pixels"),
+      adminPixelsNote: document.getElementById("admin-pixels-note"),
       leaderboardEditor: document.getElementById("leaderboard-editor"),
       leList: document.getElementById("le-list"),
       leStatus: document.getElementById("le-status"),
@@ -636,6 +641,8 @@ export class App {
         this.setAdminPanelOn(this.dom.adminEnabled.checked);
       } else if (event.target === this.dom.adminRunCounts) {
         this.setDevRunCounts(this.dom.adminRunCounts.checked);
+      } else if (event.target === this.dom.adminPixels) {
+        this.setPixelBuildings(this.dom.adminPixels.checked);
       }
     });
 
@@ -3221,6 +3228,7 @@ export class App {
     this.adminPanelOn = false;
     this.adminSkinId = "";
     this.runNonScoring = false;
+    this.resetPixelBuildings();
     this.game?.stopAdminNeon(true);
     this.applications = [];
     if (this.requestsOpen) this.closeRequestsModal();
@@ -3240,6 +3248,7 @@ export class App {
     this.accountRowGrantedBy = info?.grantedBy || "";
     this.adminPanelOn = false;
     this.adminSkinId = "";
+    this.resetPixelBuildings();
     this.game?.stopAdminNeon(true);
     this.applySkins();
     this.refreshDevTools();
@@ -3268,6 +3277,7 @@ export class App {
     this.accountRowGrantedBy = res.row?.grantedBy || "";
     this.adminPanelOn = false;
     this.adminSkinId = "";
+    this.resetPixelBuildings();
     this.game?.stopAdminNeon(true);
     this.applySkins();
     this.refreshDevTools();
@@ -3949,6 +3959,61 @@ export class App {
     this.refreshAdminPanel();
   }
 
+  /** «Пиксели» доступны только до старта забега. */
+  canTogglePixelBuildings() {
+    return (
+      !this.transitioning &&
+      this.state !== "playing" &&
+      this.state !== "paused" &&
+      this.state !== "choice" &&
+      this.state !== "ending"
+    );
+  }
+
+  /** Сбрасывает «Пиксели» (например, если у игрока забрали ранг разработчика). */
+  resetPixelBuildings() {
+    if (!this.pixelBuildings) return;
+    this.pixelBuildings = false;
+    this.pixelToggleToken += 1;
+    this.menu?.setPixelBuildings?.(false);
+    this.game?.setPixelBuildings?.(false);
+  }
+
+  setPixelBuildings(next) {
+    if (!this.isDeveloper()) {
+      if (this.dom.adminPixels) this.dom.adminPixels.checked = this.pixelBuildings;
+      return;
+    }
+    if (!this.canTogglePixelBuildings()) {
+      if (this.dom.adminPixels) this.dom.adminPixels.checked = this.pixelBuildings;
+      this.toast("Пиксели можно переключить только до забега");
+      this.refreshAdminPanel();
+      return;
+    }
+    const enabled = Boolean(next);
+    this.pixelBuildings = enabled;
+    const token = ++this.pixelToggleToken;
+    const pending = [
+      this.menu?.setPixelBuildings?.(enabled),
+      this.game?.setPixelBuildings?.(enabled),
+    ].filter(Boolean);
+    this.refreshAdminPanel();
+
+    const cancel = () => {
+      if (token !== this.pixelToggleToken || !enabled) return;
+      this.pixelBuildings = false;
+      this.menu?.setPixelBuildings?.(false);
+      this.game?.setPixelBuildings?.(false);
+      this.toast("Не удалось загрузить пиксельные здания");
+      this.refreshAdminPanel();
+    };
+    Promise.all(pending)
+      .then((results) => {
+        if (results.some((ok) => ok === false)) cancel();
+      })
+      .catch(cancel);
+  }
+
   refreshAdminPanel() {
     const modal = this.dom.adminPanel;
     if (!modal) return;
@@ -4032,6 +4097,16 @@ export class App {
       this.dom.adminModBtn.hidden = !owner;
     }
     if (this.dom.adminRunCounts) this.dom.adminRunCounts.checked = this.devRunCounts;
+    if (this.dom.adminPixels) {
+      const canPixels = this.canTogglePixelBuildings();
+      this.dom.adminPixels.checked = this.pixelBuildings;
+      this.dom.adminPixels.disabled = !dev || !canPixels;
+      if (this.dom.adminPixelsNote) {
+        this.dom.adminPixelsNote.textContent = canPixels
+          ? "Включите до старта забега: по бокам улицы появятся пиксельные дома из PixelBuilding с обычной и неоновой текстурами."
+          : "Пиксели недоступны во время забега — переключите их до старта.";
+      }
+    }
   }
 
   useAdminPower(kind) {

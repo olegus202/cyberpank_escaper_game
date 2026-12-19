@@ -282,6 +282,11 @@ export class MenuScene {
   }
 
   /* ---------------------------------------------------------------- */
+  setPixelBuildings(enabled) {
+    return this.city.setPixelMode(enabled);
+  }
+
+  /* ---------------------------------------------------------------- */
   update(dt) {
     this.time += dt;
     const t = this.time;

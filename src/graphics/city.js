@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
 import { rand, randInt, pick, chance } from "../core/utils.js";
 import {
   buildingTexture,
@@ -17,6 +18,89 @@ const BOX = new THREE.BoxGeometry(1, 1, 1);
 const PLANE = new THREE.PlaneGeometry(1, 1);
 // objects wrap back once they are safely behind the camera
 const RECYCLE_BACK = 55;
+const BUILDING_ROWS = [
+  { xNear: 11.5, xFar: 17, step: 18, count: 12, height: [12, 46], width: [7, 13] },
+  { xNear: 22, xFar: 30, step: 24, count: 9, height: [18, 62], width: [9, 16] },
+  { xNear: 37, xFar: 52, step: 35, count: 6, height: [26, 80], width: [12, 22] },
+];
+
+const PIXEL_MODEL_URL = "models/obj/base/PixelBuilding.obj";
+const PIXEL_BASE_TEXTURE_URL = "textures/base/PixelBuildingTexture.png";
+const PIXEL_LIGHTING_TEXTURE_URL = "textures/lighting/PixelBuildingLightingTexture.png";
+
+function assetUrl(path) {
+  return new URL(path, document.baseURI).href;
+}
+
+let pixelAssetsPromise = null;
+
+/**
+ * Модель PixelBuilding из Blockbench (5×10×5, низ на y=0) + две текстуры:
+ * textures/base — обычная, textures/lighting — неоновая (emissiveMap).
+ * Геометрия нормализуется по bounding box, чтобы модель можно было править
+ * в Blockbench, не подгоняя вручную начало координат и масштаб.
+ */
+function loadPixelAssets() {
+  if (pixelAssetsPromise) return pixelAssetsPromise;
+  const loader = new THREE.TextureLoader();
+  pixelAssetsPromise = Promise.all([
+    fetch(assetUrl(PIXEL_MODEL_URL)).then((res) => {
+      if (!res.ok) throw new Error(`PixelBuilding.obj: HTTP ${res.status}`);
+      return res.text();
+    }),
+    loader.loadAsync(assetUrl(PIXEL_BASE_TEXTURE_URL)),
+    loader.loadAsync(assetUrl(PIXEL_LIGHTING_TEXTURE_URL)),
+  ])
+    .then(([objText, baseMap, lightingMap]) => {
+      const root = new OBJLoader().parse(objText);
+      let geometry = null;
+      root.traverse((obj) => {
+        if (!geometry && obj.isMesh && obj.geometry?.attributes?.position) {
+          geometry = obj.geometry;
+        }
+      });
+      if (!geometry) throw new Error("PixelBuilding.obj: не найдена геометрия");
+
+      geometry.computeBoundingBox();
+      const box = geometry.boundingBox;
+      const size = box.getSize(new THREE.Vector3());
+      if (!(size.x > 0 && size.y > 0 && size.z > 0)) {
+        throw new Error("PixelBuilding.obj: пустая геометрия");
+      }
+      const center = box.getCenter(new THREE.Vector3());
+      geometry.translate(-center.x, -box.min.y, -center.z);
+      geometry.computeBoundingBox();
+      geometry.computeBoundingSphere();
+
+      for (const tex of [baseMap, lightingMap]) {
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.magFilter = THREE.NearestFilter;
+        tex.minFilter = THREE.NearestMipmapLinearFilter;
+        tex.anisotropy = 4;
+        tex.needsUpdate = true;
+      }
+
+      // Обе текстуры лежат в атласе 128×128: UV из OBJ уже указывают на
+      // нужные ячейки. Обычная — albedo, неоновая — карта свечения.
+      const material = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: baseMap,
+        emissive: 0xffffff,
+        emissiveMap: lightingMap,
+        emissiveIntensity: 1.35,
+        roughness: 0.58,
+        metalness: 0.28,
+      });
+      material.name = "PixelBuildingMaterial";
+      return { geometry, size, material };
+    })
+    .catch((error) => {
+      // при следующем запросе (например, после восстановления сети) пробуем снова
+      pixelAssetsPromise = null;
+      throw error;
+    });
+  return pixelAssetsPromise;
+}
 
 function makeRoofMaterial() {
   return new THREE.MeshStandardMaterial({
@@ -75,7 +159,7 @@ function collectNeonMaterials(root) {
 }
 
 export class City {
-  constructor(parent, { density = 1, menu = false } = {}) {
+  constructor(parent, { density = 1, menu = false, onNeonMaterialsChanged = null } = {}) {
     this.group = new THREE.Group();
     parent.add(this.group);
     this.recyclers = [];
@@ -84,25 +168,71 @@ export class City {
     this.time = 0;
     this.glowPulse = [];
     this.buildings = [];
+    this.onNeonMaterialsChanged = onNeonMaterialsChanged;
+    this.roofMaterial = makeRoofMaterial();
+
+    // Два взаимозаменяемых слоя домов: обычные и «Пиксели». Они живут в одних
+    // и тех же слотах и едут по одной ленте, поэтому переключение не двигает
+    // препятствия и не оставляет пустых участков.
+    this.standardBuildingLayer = new THREE.Group();
+    this.standardBuildingLayer.name = "city-standard-buildings";
+    this.group.add(this.standardBuildingLayer);
+    this.pixelBuildingLayer = new THREE.Group();
+    this.pixelBuildingLayer.name = "city-pixel-buildings";
+    this.pixelBuildingLayer.visible = false;
+    this.group.add(this.pixelBuildingLayer);
+    this.pixelMode = false;
+    this.pixelBuilt = false;
+    this.buildingSlots = [];
+
     this.buildStreetLights();
     this.buildBuildings();
     this.buildArches();
     this.buildSkyline();
     this.buildDrones();
     this.neonMaterials = collectNeonMaterials(this.group);
+
+    this.pixelAssetsPromise = loadPixelAssets()
+      .then((assets) => {
+        this.pixelAssets = assets;
+        this.buildPixelBuildings(assets);
+        this.pixelBuilt = true;
+        this.applyPixelVisibility();
+        this.refreshNeonMaterials();
+        return true;
+      })
+      .catch((error) => {
+        console.warn("PixelBuilding не загружен:", error);
+        this.applyPixelVisibility();
+        return false;
+      });
+  }
+
+  /** Включает/выключает пиксельные дома. Промис резолвится в true, когда модель готова. */
+  setPixelMode(enabled) {
+    this.pixelMode = Boolean(enabled);
+    this.applyPixelVisibility();
+    return this.pixelAssetsPromise.then((ok) => {
+      this.applyPixelVisibility();
+      return ok || !this.pixelMode;
+    });
+  }
+
+  applyPixelVisibility() {
+    const showPixel = Boolean(this.pixelMode && this.pixelBuilt);
+    this.pixelBuildingLayer.visible = showPixel;
+    this.standardBuildingLayer.visible = !showPixel;
+  }
+
+  refreshNeonMaterials() {
+    this.neonMaterials = collectNeonMaterials(this.group);
+    this.onNeonMaterialsChanged?.();
   }
 
   /* ------------------------------------------------------------ */
   buildBuildings() {
-    const rows = [
-      { xNear: 11.5, xFar: 17, step: 18, count: 12, height: [12, 46], width: [7, 13] },
-      { xNear: 22, xFar: 30, step: 24, count: 9, height: [18, 62], width: [9, 16] },
-      { xNear: 37, xFar: 52, step: 35, count: 6, height: [26, 80], width: [12, 22] },
-    ];
-    const roofMat = makeRoofMaterial();
-
     [-1, 1].forEach((side) => {
-      rows.forEach((row, rowIndex) => {
+      BUILDING_ROWS.forEach((row, rowIndex) => {
         const span = row.step * row.count;
 
         for (let i = 0; i < row.count; i++) {
@@ -123,106 +253,163 @@ export class City {
             metalness: 0.42,
           });
 
-          const mesh = new THREE.Mesh(BOX, [sideMat, sideMat, roofMat, roofMat, sideMat, sideMat]);
+          const mesh = new THREE.Mesh(BOX, [
+            sideMat,
+            sideMat,
+            this.roofMaterial,
+            this.roofMaterial,
+            sideMat,
+            sideMat,
+          ]);
           mesh.scale.set(w, h, d);
           mesh.position.y = h / 2;
           mesh.castShadow = false;
           mesh.receiveShadow = false;
 
-          // building wrapper group holds mesh + rooftop details + signs
-          const b = new THREE.Group();
-          b.position.set(x, 0, z);
-          b.add(mesh);
-
-          // rooftop edge light
-          if (chance(0.42)) {
-            const neon = chance(0.5)
-              ? new THREE.MeshStandardMaterial({ color: 0x021014, emissive: 0x4df3ff, emissiveIntensity: 2.2 })
-              : new THREE.MeshStandardMaterial({ color: 0x12040c, emissive: 0xff2e88, emissiveIntensity: 2.2 });
-            const strip = new THREE.Mesh(BOX, neon);
-            const sw = w * 0.7;
-            strip.scale.set(sw, 0.14, 0.3);
-            strip.position.set(0, h + 0.05, -d / 2 + 0.2);
-            b.add(strip);
-          }
-
-          // antenna mast
-          if (h > 30 && chance(0.5)) {
-            const mast = new THREE.Mesh(
-              new THREE.CylinderGeometry(0.06, 0.09, rand(3, 9), 5),
-              new THREE.MeshStandardMaterial({ color: 0x1a2030, metalness: 0.9, roughness: 0.4 })
-            );
-            const mh = mast.geometry.parameters.height;
-            mast.position.set(rand(-w * 0.25, w * 0.25), h + mh / 2, rand(-d * 0.2, d * 0.2));
-            b.add(mast);
-            const lamp = glowSprite(chance(0.5) ? 0xff3040 : 0xffcf4d, 1.7, 0.75);
-            lamp.position.set(mast.position.x, h + mh, mast.position.z);
-            b.add(lamp);
-            this.glowPulse.push({ sprite: lamp, speed: rand(1.2, 2.8), phase: rand(0, 6) });
-          }
-
-          // vertical neon sign facing the road
-          if (rowIndex === 0 && chance(0.55)) {
-            const text = pick(SIGN_TEXTS);
-            const color = pick(SIGN_COLORS);
-            const tex2 = signTexture(text, color, true);
-            const signW = rand(1.8, 2.6);
-            const signH = Math.min(h - 5, rand(5, 9));
-            if (signH > 3.4) {
-              const mat = new THREE.MeshBasicMaterial({
-                map: tex2,
-                transparent: true,
-                depthWrite: false,
-                side: THREE.DoubleSide,
-                blending: THREE.AdditiveBlending,
-                toneMapped: false,
-              });
-              const sign = new THREE.Mesh(PLANE, mat);
-              sign.scale.set(signW, signH, 1);
-              sign.position.set(-side * (w / 2 + 0.08), rand(4, h - signH / 2 - 1), rand(-d * 0.2, d * 0.2));
-              sign.rotation.y = -side * Math.PI / 2;
-              b.add(sign);
-
-              const mount = new THREE.Mesh(
-                BOX,
-                new THREE.MeshStandardMaterial({ color: 0x0a0c14, metalness: 0.8, roughness: 0.5 })
-              );
-              mount.scale.set(0.16, 0.16, signH * 0.9);
-              mount.position.set(-side * (w / 2 + 0.02), sign.position.y, sign.position.z);
-              b.add(mount);
-            }
-          }
-
-          // horizontal holo billboard on mid row
-          if (rowIndex === 1 && chance(0.3)) {
-            const tex3 = holoTexture();
-            const mat = new THREE.MeshBasicMaterial({
-              map: tex3,
-              transparent: true,
-              depthWrite: false,
-              side: THREE.DoubleSide,
-              blending: THREE.AdditiveBlending,
-              toneMapped: false,
-              opacity: 0.9,
-            });
-            const bill = new THREE.Mesh(PLANE, mat);
-            const bw = rand(6, 10);
-            const bh = bw * 0.5;
-            bill.scale.set(bw, bh, 1);
-            bill.position.set(-side * (w / 2 + 0.1), rand(8, Math.max(10, h * 0.7)), 0);
-            bill.rotation.y = -side * Math.PI / 2;
-            b.add(bill);
-            this.glowPulse.push({ sprite: bill, material: mat, speed: rand(1.5, 3), phase: rand(0, 8), hologram: true });
-          }
-
-          this.group.add(b);
-          this.buildings.push(b);
-          // each building recycles on its own: jump one full span back once
-          // it is behind the camera — the street never has empty stretches
-          this.recyclers.push({ object: b, span, back: RECYCLE_BACK });
+          const slot = { w, d, h, x, z, side, rowIndex, span };
+          const b = this.addBuilding({
+            target: this.standardBuildingLayer,
+            mesh,
+            w,
+            d,
+            h,
+            x,
+            z,
+            side,
+            rowIndex,
+            span,
+          });
+          slot.standard = b;
+          this.buildingSlots.push(slot);
         }
       });
     });
+  }
+
+  /** Строит второй слой домов из PixelBuilding.obj в тех же слотах, что и обычные. */
+  buildPixelBuildings(assets) {
+    if (this.pixelBuilt) return;
+    const { geometry, size, material } = assets;
+    for (const slot of this.buildingSlots) {
+      const { w, d, h, x, z, side, rowIndex, span } = slot;
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.scale.set(w / size.x, h / size.y, d / size.z);
+      // геометрия уже отцентрирована по X/Z и опущена на y=0
+      mesh.position.y = 0;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+
+      const b = this.addBuilding({
+        target: this.pixelBuildingLayer,
+        mesh,
+        w,
+        d,
+        h,
+        x,
+        z,
+        side,
+        rowIndex,
+        span,
+      });
+      // если модель догрузилась позже, встаём на ту же точку ленты, где уже едет обычный дом
+      b.position.z = slot.standard?.position.z ?? z;
+    }
+  }
+
+  /** Общая обвязка дома: меш, крышные детали, вывеска и реклама. */
+  addBuilding({ target, mesh, w, d, h, x, z, side, rowIndex, span }) {
+    // building wrapper group holds mesh + rooftop details + signs
+    const b = new THREE.Group();
+    b.position.set(x, 0, z);
+    b.add(mesh);
+
+    // rooftop edge light
+    if (chance(0.42)) {
+      const neon = chance(0.5)
+        ? new THREE.MeshStandardMaterial({ color: 0x021014, emissive: 0x4df3ff, emissiveIntensity: 2.2 })
+        : new THREE.MeshStandardMaterial({ color: 0x12040c, emissive: 0xff2e88, emissiveIntensity: 2.2 });
+      const strip = new THREE.Mesh(BOX, neon);
+      const sw = w * 0.7;
+      strip.scale.set(sw, 0.14, 0.3);
+      strip.position.set(0, h + 0.05, -d / 2 + 0.2);
+      b.add(strip);
+    }
+
+    // antenna mast
+    if (h > 30 && chance(0.5)) {
+      const mast = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.06, 0.09, rand(3, 9), 5),
+        new THREE.MeshStandardMaterial({ color: 0x1a2030, metalness: 0.9, roughness: 0.4 })
+      );
+      const mh = mast.geometry.parameters.height;
+      mast.position.set(rand(-w * 0.25, w * 0.25), h + mh / 2, rand(-d * 0.2, d * 0.2));
+      b.add(mast);
+      const lamp = glowSprite(chance(0.5) ? 0xff3040 : 0xffcf4d, 1.7, 0.75);
+      lamp.position.set(mast.position.x, h + mh, mast.position.z);
+      b.add(lamp);
+      this.glowPulse.push({ sprite: lamp, speed: rand(1.2, 2.8), phase: rand(0, 6) });
+    }
+
+    // vertical neon sign facing the road
+    if (rowIndex === 0 && chance(0.55)) {
+      const text = pick(SIGN_TEXTS);
+      const color = pick(SIGN_COLORS);
+      const tex2 = signTexture(text, color, true);
+      const signW = rand(1.8, 2.6);
+      const signH = Math.min(h - 5, rand(5, 9));
+      if (signH > 3.4) {
+        const mat = new THREE.MeshBasicMaterial({
+          map: tex2,
+          transparent: true,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          toneMapped: false,
+        });
+        const sign = new THREE.Mesh(PLANE, mat);
+        sign.scale.set(signW, signH, 1);
+        sign.position.set(-side * (w / 2 + 0.08), rand(4, h - signH / 2 - 1), rand(-d * 0.2, d * 0.2));
+        sign.rotation.y = -side * Math.PI / 2;
+        b.add(sign);
+
+        const mount = new THREE.Mesh(
+          BOX,
+          new THREE.MeshStandardMaterial({ color: 0x0a0c14, metalness: 0.8, roughness: 0.5 })
+        );
+        mount.scale.set(0.16, 0.16, signH * 0.9);
+        mount.position.set(-side * (w / 2 + 0.02), sign.position.y, sign.position.z);
+        b.add(mount);
+      }
+    }
+
+    // horizontal holo billboard on mid row
+    if (rowIndex === 1 && chance(0.3)) {
+      const tex3 = holoTexture();
+      const mat = new THREE.MeshBasicMaterial({
+        map: tex3,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        toneMapped: false,
+        opacity: 0.9,
+      });
+      const bill = new THREE.Mesh(PLANE, mat);
+      const bw = rand(6, 10);
+      const bh = bw * 0.5;
+      bill.scale.set(bw, bh, 1);
+      bill.position.set(-side * (w / 2 + 0.1), rand(8, Math.max(10, h * 0.7)), 0);
+      bill.rotation.y = -side * Math.PI / 2;
+      b.add(bill);
+      this.glowPulse.push({ sprite: bill, material: mat, speed: rand(1.5, 3), phase: rand(0, 8), hologram: true });
+    }
+
+    target.add(b);
+    this.buildings.push(b);
+    // each building recycles on its own: jump one full span back once
+    // it is behind the camera — the street never has empty stretches
+    this.recyclers.push({ object: b, span, back: RECYCLE_BACK });
+    return b;
   }
 
   /* ------------------------------------------------------------ */
