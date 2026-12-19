@@ -40,6 +40,28 @@ export class Runner {
       sole: std({ color: 0x031417, emissive: 0x35ffd0, emissiveIntensity: 1.8, roughness: 0.5 }),
     };
     this.materials = materials;
+    // Цвета визора и подошвы задаются скином. Во время буста визор
+    // перекрашивается, поэтому запоминаем базовые цвета, чтобы вернуть их.
+    this.visorBaseColor = materials.visor.emissive.getHex();
+    this.soleBaseColor = materials.sole.emissive.getHex();
+
+    // Неоновые ботинки на время буста прыжка: отдельные светящиеся
+    // накладки, которые не зависят от палитры скина.
+    this.boostBootMaterial = std({
+      color: 0x05252b,
+      emissive: 0x35ffe0,
+      emissiveIntensity: 2.8,
+      roughness: 0.28,
+      metalness: 0.45,
+    });
+    this.boostBootTrimMaterial = std({
+      color: 0x2b0620,
+      emissive: 0xff2e88,
+      emissiveIntensity: 2.4,
+      roughness: 0.3,
+      metalness: 0.4,
+    });
+    this.boostBootMeshes = [];
 
     const add = (mesh, parent = this.visual) => {
       mesh.castShadow = true;
@@ -99,6 +121,39 @@ export class Runner {
       const strip = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.18, 0.02), materials.cyan);
       strip.position.set(side * 0.078, -0.18, 0.02);
       ankle.add(strip);
+
+      // Неоновые ботинки для буста прыжка: светящийся корпус, полоса
+      // подошвы и манжета. В обычном режиме скрыты, чтобы не менять скин.
+      const bootGlow = new THREE.Mesh(
+        new THREE.BoxGeometry(0.185, 0.13, 0.34),
+        this.boostBootMaterial
+      );
+      bootGlow.position.set(0, -0.035, -0.06);
+      bootGlow.castShadow = true;
+      bootGlow.visible = false;
+      ankle.add(bootGlow);
+      this.boostBootMeshes.push(bootGlow);
+
+      const bootTrim = new THREE.Mesh(
+        new THREE.BoxGeometry(0.19, 0.028, 0.345),
+        this.boostBootTrimMaterial
+      );
+      bootTrim.position.set(0, -0.095, -0.06);
+      bootTrim.castShadow = true;
+      bootTrim.visible = false;
+      ankle.add(bootTrim);
+      this.boostBootMeshes.push(bootTrim);
+
+      const bootCuff = new THREE.Mesh(
+        new THREE.TorusGeometry(0.105, 0.018, 6, 14),
+        this.boostBootTrimMaterial
+      );
+      bootCuff.rotation.x = Math.PI / 2;
+      bootCuff.position.set(0, 0.02, 0.01);
+      bootCuff.castShadow = true;
+      bootCuff.visible = false;
+      ankle.add(bootCuff);
+      this.boostBootMeshes.push(bootCuff);
 
       return { hip, knee, ankle };
     };
@@ -263,6 +318,193 @@ export class Runner {
     hilt.position.set(-0.3, -0.07, 0.35);
     hilt.rotation.z = 0.34;
     this.torso.add(hilt);
+
+    /* ---------------- magnet power-up (back) ---------------- */
+    this.magnetActive = false;
+    this.magnetBodyMaterial = std({
+      color: 0x4a0a1a,
+      emissive: 0xff2e88,
+      emissiveIntensity: 1.8,
+      roughness: 0.3,
+      metalness: 0.55,
+    });
+    this.magnetTipMaterial = std({
+      color: 0x0b2a30,
+      emissive: 0x4df3ff,
+      emissiveIntensity: 2.8,
+      roughness: 0.22,
+      metalness: 0.7,
+    });
+
+    this.magnetGroup = new THREE.Group();
+    this.magnetGroup.position.set(0.16, 0.3, 0.39);
+    this.magnetGroup.visible = false;
+    this.torso.add(this.magnetGroup);
+
+    const magnetArc = new THREE.Mesh(
+      new THREE.TorusGeometry(0.145, 0.042, 8, 18, Math.PI),
+      this.magnetBodyMaterial
+    );
+    magnetArc.castShadow = true;
+    this.magnetGroup.add(magnetArc);
+
+    [-1, 1].forEach((side) => {
+      const leg = new THREE.Mesh(
+        new THREE.BoxGeometry(0.078, 0.18, 0.078),
+        this.magnetBodyMaterial
+      );
+      leg.position.set(side * 0.145, -0.09, 0);
+      leg.castShadow = true;
+      this.magnetGroup.add(leg);
+
+      const tip = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.048, 0.048, 0.055, 10),
+        this.magnetTipMaterial
+      );
+      tip.position.set(side * 0.145, -0.195, 0);
+      tip.castShadow = true;
+      this.magnetGroup.add(tip);
+    });
+
+    // Поле притяжения: расходящиеся кольца и золотые искры, которые
+    // слетаются к магниту на спине. Видно только пока активен магнит.
+    this.magnetAura = new THREE.Group();
+    this.magnetAura.position.copy(this.magnetGroup.position);
+    this.magnetAura.visible = false;
+    this.torso.add(this.magnetAura);
+
+    this.magnetRings = [];
+    for (let i = 0; i < 3; i++) {
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: i === 1 ? 0x8b5cff : 0x4df3ff,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      });
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.015, 6, 28), ringMat);
+      ring.position.z = 0.035;
+      this.magnetAura.add(ring);
+      this.magnetRings.push(ring);
+    }
+
+    this.magnetSparks = [];
+    for (let i = 0; i < 6; i++) {
+      const sparkMat = new THREE.MeshBasicMaterial({
+        color: 0xffd86b,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const spark = new THREE.Mesh(new THREE.OctahedronGeometry(0.03, 0), sparkMat);
+      const angle = i * ((Math.PI * 2) / 6);
+      const radius = 0.34 + (i % 3) * 0.12;
+      spark.position.set(Math.cos(angle) * radius, Math.sin(angle) * radius * 0.72, 0.05);
+      spark.scale.setScalar(0.75);
+      this.magnetAura.add(spark);
+      this.magnetSparks.push(spark);
+    }
+
+    /* ---------------- money bag (coins x2) ---------------- */
+    this.doubleActive = false;
+    this.bagMaterial = std({
+      color: 0x6b3c1f,
+      emissive: 0x2a1607,
+      emissiveIntensity: 0.28,
+      roughness: 0.86,
+      metalness: 0.04,
+    });
+    this.bagDarkMaterial = std({
+      color: 0x3d2413,
+      emissive: 0x160b04,
+      emissiveIntensity: 0.18,
+      roughness: 0.9,
+      metalness: 0.03,
+    });
+    this.bagRopeMaterial = std({
+      color: 0xd7a94a,
+      emissive: 0x4a300c,
+      emissiveIntensity: 0.35,
+      roughness: 0.68,
+      metalness: 0.2,
+    });
+
+    const moneyCanvas = document.createElement("canvas");
+    moneyCanvas.width = moneyCanvas.height = 128;
+    const moneyCtx = moneyCanvas.getContext("2d");
+    moneyCtx.clearRect(0, 0, 128, 128);
+    moneyCtx.textAlign = "center";
+    moneyCtx.textBaseline = "middle";
+    moneyCtx.font = "bold 104px Arial, sans-serif";
+    moneyCtx.shadowColor = "#8dff5a";
+    moneyCtx.shadowBlur = 16;
+    moneyCtx.fillStyle = "#ffe066";
+    moneyCtx.fillText("$", 64, 70);
+    const moneyTexture = new THREE.CanvasTexture(moneyCanvas);
+    moneyTexture.colorSpace = THREE.SRGBColorSpace;
+    this.moneyEmblemMaterial = new THREE.MeshBasicMaterial({
+      map: moneyTexture,
+      transparent: true,
+      depthWrite: false,
+      toneMapped: false,
+    });
+
+    this.moneyBag = new THREE.Group();
+    this.moneyBag.position.set(0.31, 0.06, 0.34);
+    this.moneyBag.rotation.z = -0.12;
+    this.moneyBag.visible = false;
+    this.torso.add(this.moneyBag);
+
+    const bagBody = new THREE.Mesh(new THREE.SphereGeometry(0.18, 14, 12), this.bagMaterial);
+    bagBody.scale.set(0.95, 1.08, 0.78);
+    bagBody.castShadow = true;
+    this.moneyBag.add(bagBody);
+
+    const bagNeck = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.075, 0.11, 0.12, 10),
+      this.bagDarkMaterial
+    );
+    bagNeck.position.y = 0.19;
+    bagNeck.castShadow = true;
+    this.moneyBag.add(bagNeck);
+
+    const bagTie = new THREE.Mesh(
+      new THREE.TorusGeometry(0.072, 0.018, 6, 14),
+      this.bagRopeMaterial
+    );
+    bagTie.rotation.x = Math.PI / 2;
+    bagTie.position.y = 0.21;
+    bagTie.castShadow = true;
+    this.moneyBag.add(bagTie);
+
+    const bagEmblem = new THREE.Mesh(new THREE.PlaneGeometry(0.17, 0.17), this.moneyEmblemMaterial);
+    bagEmblem.position.set(0, 0.0, 0.146);
+    this.moneyBag.add(bagEmblem);
+
+    // Ремень через правое плечо: спереди, через плечо и вниз к мешку.
+    this.bagStrap = new THREE.Mesh(
+      new THREE.TubeGeometry(
+        new THREE.CatmullRomCurve3([
+          new THREE.Vector3(0.23, 0.16, -0.16),
+          new THREE.Vector3(0.29, 0.5, -0.02),
+          new THREE.Vector3(0.28, 0.52, 0.18),
+          new THREE.Vector3(0.24, 0.34, 0.34),
+          new THREE.Vector3(0.31, 0.25, 0.35),
+        ]),
+        18,
+        0.022,
+        6,
+        false
+      ),
+      this.bagRopeMaterial
+    );
+    this.bagStrap.castShadow = true;
+    this.bagStrap.visible = false;
+    this.torso.add(this.bagStrap);
 
     /* ---------------- shield bubble ---------------- */
     this.shieldActive = false;
@@ -463,14 +705,65 @@ export class Runner {
     this.materials.magenta.emissiveIntensity = 2.0 * pulse;
     this.materials.cyan.emissiveIntensity = 2.1 * pulse;
 
-    // jump boost feedback: soles and visor burn bright while active
-    if (this.boost) {
+    // jump boost feedback: neon boots, hot visor and burning soles
+    const boostOn = Boolean(this.boost);
+    for (const mesh of this.boostBootMeshes) mesh.visible = boostOn;
+    if (boostOn) {
       const b = 1 + Math.sin(t * 9) * 0.3;
+      this.materials.visor.emissive.setHex(0xff4fd8);
+      this.materials.visor.emissiveIntensity = 2.6 * b;
+      this.materials.sole.emissive.setHex(0x8bfff4);
       this.materials.sole.emissiveIntensity = 3.6 * b;
-      this.materials.visor.emissiveIntensity = 2.4 * b;
+      this.boostBootMaterial.emissiveIntensity = 3.4 * b;
+      this.boostBootTrimMaterial.emissiveIntensity = 2.8 * b;
     } else {
-      this.materials.sole.emissiveIntensity = 1.8;
+      this.materials.visor.emissive.setHex(this.visorBaseColor);
       this.materials.visor.emissiveIntensity = 1.35;
+      this.materials.sole.emissive.setHex(this.soleBaseColor);
+      this.materials.sole.emissiveIntensity = 1.8;
+      this.boostBootMaterial.emissiveIntensity = 2.8;
+      this.boostBootTrimMaterial.emissiveIntensity = 2.4;
+    }
+
+    // magnet: pulses on the back and shows rings/sparks being pulled in
+    if (this.magnetActive) {
+      const wave = 1 + Math.sin(t * 6) * 0.16;
+      this.magnetBodyMaterial.emissiveIntensity = 1.8 * wave;
+      this.magnetTipMaterial.emissiveIntensity = 2.8 * wave;
+      this.magnetGroup.rotation.z = Math.sin(t * 2.6) * 0.08;
+      this.magnetGroup.rotation.y = Math.sin(t * 1.7) * 0.12;
+      this.magnetGroup.position.y = 0.3 + Math.sin(t * 4.2) * 0.008;
+      this.magnetRings.forEach((ring, i) => {
+        const phase = (t * 0.78 + i / 3) % 1;
+        ring.scale.setScalar(0.55 + phase * 1.9);
+        ring.material.opacity = (1 - phase) * 0.6;
+        ring.rotation.z = t * 0.6 + i * 0.8;
+      });
+      this.magnetSparks.forEach((spark, i) => {
+        const phase = (t * 0.95 + i / 6) % 1;
+        const radius = 0.72 * (1 - phase) + 0.07;
+        const angle = i * ((Math.PI * 2) / 6) + t * 0.9;
+        spark.position.set(
+          Math.cos(angle) * radius,
+          Math.sin(angle) * radius * 0.72,
+          0.04 + Math.sin(phase * Math.PI) * 0.05
+        );
+        spark.material.opacity = (1 - phase) * 0.85;
+        spark.scale.setScalar(0.55 + 0.9 * (1 - phase));
+        spark.rotation.x = t * 2 + i;
+        spark.rotation.y = t * 1.6 + i * 0.7;
+      });
+    }
+
+    // coins x2: a money bag sways on the right hip, strap across the back
+    if (this.doubleActive) {
+      const sway = Math.sin(t * 5.2);
+      this.moneyBag.rotation.z = -0.12 + sway * 0.06;
+      this.moneyBag.rotation.x = Math.sin(t * 3.4) * 0.05;
+      this.moneyBag.position.y = 0.06 + Math.abs(sway) * 0.012;
+      this.bagMaterial.emissiveIntensity = 0.28 + Math.max(0, Math.sin(t * 4.2)) * 0.12;
+      this.bagRopeMaterial.emissiveIntensity = 0.35 + Math.max(0, Math.sin(t * 4.2 + 0.7)) * 0.15;
+      this.moneyEmblemMaterial.opacity = 0.86 + Math.sin(t * 4) * 0.14;
     }
 
     // shield bubble breathes slowly while charged
@@ -487,6 +780,57 @@ export class Runner {
     this.shieldActive = active;
     this.shieldBubble.visible = active;
     this.shieldCage.visible = active;
+  }
+
+  setMagnet(active) {
+    this.magnetActive = Boolean(active);
+    this.magnetGroup.visible = this.magnetActive;
+    this.magnetAura.visible = this.magnetActive;
+    if (this.magnetActive) {
+      // Если игра на паузе, update() ещё не успеет раскрутить анимацию —
+      // сразу показываем кольца и искры вокруг магнита.
+      this.magnetRings.forEach((ring, i) => {
+        ring.scale.setScalar(0.72 + i * 0.24);
+        ring.material.opacity = 0.42;
+      });
+      this.magnetSparks.forEach((spark) => {
+        spark.material.opacity = 0.55;
+      });
+    } else {
+      this.magnetRings.forEach((ring) => {
+        ring.material.opacity = 0;
+      });
+      this.magnetSparks.forEach((spark) => {
+        spark.material.opacity = 0;
+      });
+    }
+  }
+
+  setDoubleCoins(active) {
+    this.doubleActive = Boolean(active);
+    this.moneyBag.visible = this.doubleActive;
+    this.bagStrap.visible = this.doubleActive;
+    if (!this.doubleActive) {
+      this.moneyEmblemMaterial.opacity = 1;
+    }
+  }
+
+  setPowerups({ boost = false, magnet = false, doubleCoins = false } = {}) {
+    this.boost = Boolean(boost);
+    for (const mesh of this.boostBootMeshes) mesh.visible = this.boost;
+    if (this.boost) {
+      this.materials.visor.emissive.setHex(0xff4fd8);
+      this.materials.visor.emissiveIntensity = 2.6;
+      this.materials.sole.emissive.setHex(0x8bfff4);
+      this.materials.sole.emissiveIntensity = 3.6;
+    } else {
+      this.materials.visor.emissive.setHex(this.visorBaseColor);
+      this.materials.visor.emissiveIntensity = 1.35;
+      this.materials.sole.emissive.setHex(this.soleBaseColor);
+      this.materials.sole.emissiveIntensity = 1.8;
+    }
+    this.setMagnet(magnet);
+    this.setDoubleCoins(doubleCoins);
   }
 
   setOpacity(value) {

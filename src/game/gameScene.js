@@ -640,7 +640,7 @@ export class GameScene {
     // если забег закончился под землёй, дождь был выключен — на улице он нужен
     this.rain.setEnabled(this.app.settings.get("quality") === "high");
     this.nuke.reset();
-    this.runner.boost = false;
+    this.runner.setPowerups({});
     this.runner.setShield(false);
     this.player = {
       lane: 1,
@@ -805,8 +805,21 @@ export class GameScene {
   /* ---------------------------------------------------------------- */
   activateBoost() {
     this.boost = this.boostDuration || BOOST_DURATION;
+    this.syncRunnerPowerups();
     this.app.audio.sfx("boost");
     this.app.onBoostStarted();
+  }
+
+  /**
+   * Переносит активные таймеры усилений на модель бегуна: неоновые
+   * ботинки/визор, магнит на спине и мешок с деньгами.
+   */
+  syncRunnerPowerups() {
+    this.runner.setPowerups({
+      boost: this.boost > 0,
+      magnet: this.magnet > 0,
+      doubleCoins: this.doubleCoins > 0,
+    });
   }
 
   grantShieldCharges(charges = 1) {
@@ -825,12 +838,14 @@ export class GameScene {
 
   activateMagnet() {
     this.magnet = this.magnetDuration || MAGNET_DURATION;
+    this.syncRunnerPowerups();
     this.app.audio.sfx("magnet");
     this.app.onMagnetStarted();
   }
 
   activateDouble() {
     this.doubleCoins = this.doubleDuration || DOUBLE_DURATION;
+    this.syncRunnerPowerups();
     this.app.audio.sfx("double");
     this.app.onDoubleStarted();
   }
@@ -864,12 +879,12 @@ export class GameScene {
   grantNeonBeatRewards() {
     this.world.coinsCollected = (this.world.coinsCollected || 0) + 100;
     this.boost = Math.max(this.boost || 0, NEON_BEAT_DURATION);
-    this.runner.boost = true;
     this.magnet = Math.max(this.magnet || 0, NEON_BEAT_DURATION);
     this.world.magnetActive = true;
     this.doubleCoins = Math.max(this.doubleCoins || 0, NEON_BEAT_DURATION);
     this.world.doubleCoins = true;
     this.grantShieldCharges(NEON_SHIELD_CHARGES);
+    this.syncRunnerPowerups();
   }
 
   activateBonus() {
@@ -906,7 +921,7 @@ export class GameScene {
 
   adminBoost(seconds = 30) {
     this.boost = Math.max(this.boost, seconds);
-    this.runner.boost = true;
+    this.syncRunnerPowerups();
     this.app.audio.sfx("boost");
     this.app.toast(`АДМИН-БУСТ · прыжок ×2 на ${Math.round(seconds)} сек`);
   }
@@ -920,6 +935,7 @@ export class GameScene {
   adminMagnet(seconds = 30) {
     this.magnet = Math.max(this.magnet, seconds);
     this.world.magnetActive = true;
+    this.syncRunnerPowerups();
     this.app.audio.sfx("magnet");
     this.app.toast(`АДМИН-МАГНИТ · монеты притягиваются ${Math.round(seconds)} сек`);
   }
@@ -927,6 +943,7 @@ export class GameScene {
   adminDouble(seconds = 30) {
     this.doubleCoins = Math.max(this.doubleCoins, seconds);
     this.world.doubleCoins = true;
+    this.syncRunnerPowerups();
     this.app.audio.sfx("double");
     this.app.toast(`АДМИН ×2 · монеты удвоены ${Math.round(seconds)} сек`);
   }
@@ -983,6 +1000,7 @@ export class GameScene {
     this.doubleCoins = 0;
     this.shield = false;
     this.shieldUses = 0;
+    this.runner.setPowerups({});
     this.runner.setShield(false);
     this.shake = 0;
     this.world.magnetActive = false;
@@ -1055,7 +1073,7 @@ export class GameScene {
     this.shake = 1.5;
     this.shield = false;
     this.shieldUses = 0;
-    this.runner.boost = false;
+    this.runner.setPowerups({});
     this.runner.setShield(false);
     this.app.audio.sfx("hit");
     this.app.audio.setDucked(true);
@@ -1142,7 +1160,7 @@ export class GameScene {
     // под землёй буста прыжка нет: он там ни на что не влияет, а его таймер
     // во время катсцены всё равно не тикает — снимаем сразу
     this.boost = 0;
-    this.runner.boost = false;
+    this.syncRunnerPowerups();
     this.app.onSewerStart();
   }
 
@@ -1229,7 +1247,7 @@ export class GameScene {
       this.world.group.remove(hit.group);
       this.world.obstacles.splice(idx, 1);
     }
-    this.runner.boost = false;
+    this.runner.setPowerups({});
     this.shield = false;
     this.shieldUses = 0;
     this.runner.setShield(false);
@@ -1260,7 +1278,7 @@ export class GameScene {
     p.support = 0;
     const r = this.runner;
     r.slideLift = 0;
-    r.boost = false;
+    r.setPowerups({});
     r.group.position.set(p.x, 0, 0);
     r.group.rotation.set(0, 0, 0);
     r.contactShadow.position.y = 0.012;
@@ -1304,9 +1322,13 @@ export class GameScene {
     this.phase = "nuking";
     this.nukeT = 0;
     this.boost = 0;
+    this.magnet = 0;
+    this.doubleCoins = 0;
     this.shield = false;
     this.shieldUses = 0;
-    this.runner.boost = false;
+    this.world.magnetActive = false;
+    this.world.doubleCoins = false;
+    this.runner.setPowerups({});
     this.runner.setShield(false);
     this.nuke.launch();
     this.app.audio.sfx("whistle");
@@ -1365,6 +1387,7 @@ export class GameScene {
       }
       this.world.magnetActive = this.magnet > 0;
       this.world.doubleCoins = this.doubleCoins > 0;
+      this.syncRunnerPowerups();
 
       this.updatePlayer(dt);
       if (this.phase === "running") {

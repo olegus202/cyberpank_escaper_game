@@ -251,5 +251,10 @@ export function applySkin(runner, id) {
   m.visor.emissive.setHex(palette.visor);
   m.sole.emissive.setHex(palette.sole);
 
+  // Буст временно перекрашивает визор и подошву. Запоминаем цвет скина,
+  // чтобы после окончания эффекта вернуть именно его.
+  runner.visorBaseColor = palette.visor;
+  runner.soleBaseColor = palette.sole;
+
   runner.skin = skin.id;
 }
